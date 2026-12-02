@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ site_name }} — Dashboard</title>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --ac: {{ theme_color }};
+            --ac-dim: {{ theme_color }}66;
+            --ac-lite: {{ theme_color }}18;
+            --bg-dark: #08090e;
+            --card-bg: rgba(16, 18, 27, 0.65);
+            --card-border: rgba(255, 255, 255, 0.08);
+        }
+        
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        
+        body {
+            background: var(--bg-dark);
+            color: #f3f4f6;
+            font-family: 'Inter', sans-serif;
+            min-height: 100vh;
+            position: relative;
+            overflow-x: hidden;
+        }
+
+        code, pre, .font-mono {
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        #matrix {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+            pointer-events: none;
+            opacity: 0.3;
+        }
+
+        header {
+            background: rgba(10, 11, 18, 0.8);
+            backdrop-filter: blur(16px);
+            border-bottom: 1px solid var(--card-border);
+            padding: 14px 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            position: sticky;
+            top: 0;
+            z-index: 50;
+        }
+
+        .logo { display: flex; align-items: center; gap: 10px; }
+        .logo-icon { font-size: 22px; filter: drop-shadow(0 0 10px var(--ac)); }
+        .logo-name {
+            color: #fff;
+            font-weight: 700;
+            font-size: 16px;
+            letter-spacing: 0.5px;
+            font-family: 'JetBrains Mono', monospace;
+        }
+        
+        .header-stats {
+            display: flex;
+            gap: 16px;
+            font-size: 11px;
+            color: #9ca3af;
+            font-family: 'JetBrains Mono', monospace;
+            background: rgba(255, 255, 255, 0.03);
+            padding: 6px 14px;
+            border-radius: 20px;
+            border: 1px solid var(--card-border);
+        }
+
+        .header-stats span { display: flex; align-items: center; gap: 4px; }
+        .header-stats strong { color: var(--ac); }
+
+        .btn {
+            padding: 6px 14px;
+            border-radius: 8px;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            border: 1px solid;
+            transition: all .2s ease;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .btn-red {
+            border-color: rgba(239, 68, 68, 0.3);
+            color: #ef4444;
+            background: rgba(239, 68, 68, 0.05);
+        }
+        .btn-red:hover {
+            background: rgba(239, 68, 68, 0.15);
+            border-color: #ef4444;
+            box-shadow: 0 0 12px rgba(239, 68, 68, 0.2);
+        }
+
+        main {
+            padding: 30px 20px;
+            max-width: 760px;
+            margin: 0 auto;
+            position: relative;
+            z-index: 2;
+        }
+
+        .stats {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+            margin-bottom: 28px;
+        }
+
+        .stat-card {
+            background: var(--card-bg);
+            backdrop-filter: blur(12px);
+            border: 1px solid var(--card-border);
+            border-radius: 16px;
+            padding: 20px;
+            text-align: center;
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3);
+            transition: transform 0.2s ease;
+        }
+        .stat-card:hover { transform: translateY(-2px); }
+
+        .stat-num {
+            font-size: 36px;
+            font-weight: 700;
+            font-family: 'JetBrains Mono', monospace;
+            line-height: 1;
+            margin-bottom: 6px;
+        }
+        .stat-num.ac { color: var(--ac); text-shadow: 0 0 16px var(--ac-dim); }
+        .stat-num.white { color: #f9fafb; }
+        .stat-label { font-size: 11px; color: #6b7280; font-weight: 600; letter-spacing: 1.5px; }
+
+        .server-card {
+            background: var(--card-bg);
+            backdrop-filter: blur(12px);
+            border: 1px solid var(--card-border);
+            border-left: 4px solid #374151;
+            border-radius: 14px;
+            padding: 20px;
+            margin-bottom: 16px;
+            transition: all .25s ease;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
+        }
+        .server-card.running { border-left-color: var(--ac); }
+        .server-card.stopped { border-left-color: #ef4444; }
+        .server-card:hover {
+            border-color: rgba(255, 255, 255, 0.15);
+            transform: translateY(-2px);
+            box-shadow: 0 8px 25px rgba(0,0,0,0.4);
+        }
+
+        .server-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+        .server-name { font-weight: 700; font-size: 16px; color: #fff; letter-spacing: .3px; font-family: 'JetBrains Mono', monospace; }
+        
+        .status-badge {
+            padding: 4px 10px;
+            border-radius: 20px;
+            font-size: 10px;
+            font-weight: 700;
+            font-family: 'JetBrains Mono', monospace;
+            letter-spacing: 0.5px;
+            border: 1px solid;
+        }
+        .status-badge.running {
+            border-color: var(--ac);
+            color: var(--ac);
+            background: var(--ac-lite);
+            box-shadow: 0 0 10px var(--ac-lite);
+        }
+        .status-badge.stopped { border-color: rgba(239, 68, 68, 0.4); color: #ef4444; background: rgba(239, 68, 68, 0.1); }
+
+        .server-sub { font-size: 12px; color: #9ca3af; margin-bottom: 18px; font-family: 'JetBrains Mono', monospace; }
+
+        .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+        .action-btn {
+            height: 38px;
+            padding: 0 14px;
+            background: rgba(255, 255, 255, 0.03);
+            border-radius: 8px;
+            font-size: 13px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all .2s;
+            font-family: inherit;
+            border: 1px solid var(--card-border);
+            color: #d1d5db;
+            text-decoration: none;
+        }
+        .action-btn:hover {
+            background: rgba(255, 255, 255, 0.08);
+            color: #fff;
+            transform: translateY(-1px);
+        }
+
+        .fab {
+            bottom: 32px;
+            right: 32px;
+            position: fixed;
+            width: 56px;
+            height: 56px;
+            border-radius: 16px;
+            background: var(--ac);
+            color: #000 !important;
+            border: none;
+            font-size: 28px;
+            font-weight: 700;
+            cursor: pointer;
+            box-shadow: 0 8px 25px var(--ac-dim);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 50;
+            transition: all .25s ease;
+        }
+        .fab:hover { transform: scale(1.08) rotate(90deg); }
+
+        .modal-bg {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.75);
+            backdrop-filter: blur(8px);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 100;
+        }
+        .modal-bg.show { display: flex; }
+        .modal {
+            background: #0f111a;
+            border: 1px solid var(--card-border);
+            border-radius: 16px;
+            padding: 28px;
+            width: 340px;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.5);
+        }
+        .modal-title { font-size: 14px; font-weight: 700; color: var(--ac); letter-spacing: 1.5px; margin-bottom: 20px; font-family: 'JetBrains Mono', monospace; }
+        .form-group { margin-bottom: 16px; }
+        .form-label { font-size: 11px; color: #9ca3af; display: block; margin-bottom: 8px; font-weight: 600; font-family: 'JetBrains Mono', monospace; }
+        .form-input {
+            width: 100%;
+            padding: 10px 14px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid var(--card-border);
+            border-radius: 8px;
+            color: #fff;
+            font-family: inherit;
+            font-size: 13px;
+            outline: none;
+            transition: all .2s;
+        }
+        .form-input:focus { border-color: var(--ac); background: rgba(255, 255, 255, 0.07); }
+        select.form-input option { background: #0f111a; color: #fff; }
+        .modal-actions { display: flex; gap: 10px; margin-top: 24px; }
+        .modal-btn {
+            flex: 1;
+            padding: 10px;
+            border-radius: 8px;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+            border: none;
+            background: var(--ac);
+            color: #000;
+            transition: all .2s;
+        }
+        .modal-btn:hover { opacity: 0.9; transform: translateY(-1px); }
+        .modal-cancel { background: rgba(255, 255, 255, 0.05); color: #9ca3af; border: 1px solid var(--card-border); }
+        .modal-cancel:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+
+        :root{--ac:#f04452;--ac-dim:#f0445266;--ac-lite:#f0445218;--bg-dark:#08070d;--card-bg:rgba(19,13,24,.88);--card-border:rgba(255,255,255,.09)}
+        body{background:radial-gradient(ellipse at 50% 0%,#281020 0,transparent 45%),#08070d}
+        #matrix{opacity:.08}
+        header{background:rgba(12,9,16,.92);border-bottom:1px solid #f0445240;padding:15px 20px 15px 78px}
+        .logo-name{letter-spacing:2px}.logo-icon{color:#f04452}
+        .nav-toggle{position:fixed;top:12px;left:16px;z-index:80;width:44px;height:44px;border:1px solid #f0445266;border-radius:13px;background:#160f1b;color:#fff;font-size:20px;cursor:pointer}
+        .nav-shade{position:fixed;inset:0;background:#000a;z-index:89;opacity:0;visibility:hidden;transition:.25s}
+        .nav-shade.open{opacity:1;visibility:visible}
+        .side-nav{position:fixed;z-index:90;left:0;top:0;height:100dvh;width:min(300px,84vw);padding:28px 18px;background:#100c16;border-right:1px solid #ffffff18;transform:translateX(-105%);transition:.28s;box-shadow:20px 0 60px #0008}
+        .side-nav.open{transform:translateX(0)}
+        .nav-brand{padding:22px 12px 30px;color:#f04452;font:600 13px 'JetBrains Mono';letter-spacing:3px}
+        .side-nav a{display:block;color:#e7dfe9;text-decoration:none;padding:15px 14px;margin:7px 0;border:1px solid transparent;border-radius:12px;font-size:13px;font-weight:700}
+        .side-nav a:hover{background:#f0445215;border-color:#f0445240}
+        main{max-width:780px;padding-top:32px}
+        .welcome-line{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:8px 0 25px}
+        .welcome-line small{font:11px 'JetBrains Mono';letter-spacing:2px;color:#f07881}
+        .welcome-line h1{font-size:24px;margin:8px 0 4px;color:#fff}.welcome-line p{font-size:12px;color:#958997}
+        .count-chip{border:1px solid #f0445255;background:#f0445212;border-radius:30px;padding:10px 13px;color:#ff818a;font:10px 'JetBrains Mono';white-space:nowrap}
+        .server-card{background:linear-gradient(145deg,#17101d,#0e0a14);border:1px solid #382238;border-left:4px solid #f04452;border-radius:18px;padding:20px;box-shadow:0 18px 42px #0005}
+        .server-card:hover{border-color:#71404b;transform:translateY(-3px)}
+        .status-badge.running{border-color:#f04452;color:#ff727b;background:#f0445216;box-shadow:0 0 15px #f0445218}
+        .action-btn{border-color:#49303f;background:#17101d;color:#eee;border-radius:10px;height:42px;min-width:44px}
+        .action-btn:hover{border-color:#f04452;background:#f0445218}
+        .fab{background:linear-gradient(145deg,#ff6570,#e63245);color:white!important;border-radius:18px;box-shadow:0 12px 30px #f0445250}
+        .stat-card,.modal{background:#130e19;border-color:#382238}
+        @media(max-width:560px){header{padding:14px 14px 14px 72px}.header-stats{display:none!important}.welcome-line{align-items:flex-start;flex-direction:column}.welcome-line h1{font-size:21px}main{padding:24px 15px}.server-card{padding:17px}.fab{right:20px;bottom:22px}}
+
+
+        /* red + yellow smooth theme */
+        :root{--ac:#ff6b6b;--ac2:#ef233c;--ac-dim:#ef233c55;--ac-lite:#ef233c14}
+        body{background:radial-gradient(ellipse at 50% 0%,#260b10 0,transparent 48%),radial-gradient(ellipse at 100% 100%,#12080b 0,transparent 40%),#0d0b14}
+        #matrix{opacity:.05}
+        header{border-bottom:1px solid #ef233c33}
+        .logo-icon{color:#ef233c}.logo-name{color:#ff7a86}
+        .nav-toggle{border-color:#ef233c55}
+        .nav-brand{color:#ef233c}
+        .side-nav a:hover{background:#ef233c12;border-color:#ef233c38}
+        .header-stats strong{color:#ef233c}
+        .welcome-line small{color:#ef233c}
+        .count-chip{border-color:#ef233c55;background:#ef233c12;color:#ff7a86}
+        .stat-num.ac{color:#ef233c;text-shadow:0 0 14px #ef233c44}
+        .stat-card,.server-card,.action-btn,.fab,.modal-btn,.btn{transition:transform .3s ease,box-shadow .3s ease,border-color .3s ease,background .3s ease,filter .3s ease}
+        .server-card{background:linear-gradient(145deg,#1b1420,#120e18);border-color:#3a2a38;box-shadow:0 10px 28px #0004}
+        .server-card.running{border-left-color:#ef233c}
+        .server-card.stopped{border-left-color:#ff5a5f}
+        .server-card:hover{border-color:#6a4a3a;box-shadow:0 14px 34px #0006}
+        .status-badge.running{border-color:#ef233c;color:#ff7a86;background:#ef233c16;box-shadow:none}
+        .status-badge.stopped{border-color:#ff5a5f88;color:#ff7a7e;background:#ff5a5f14}
+        .action-btn{background:#1b1420;border-color:#4a3a40;color:#f3eef5}
+        .action-btn:hover{border-color:#ef233c;background:#ef233c14}
+        .fab{background:linear-gradient(135deg,#ff5a5f,#ef233c);color:#1a0f00!important;box-shadow:0 10px 26px #ff5a5f33}
+        .fab:hover{transform:scale(1.06) rotate(90deg);box-shadow:0 14px 30px #ef233c40}
+        .modal-title{color:#ef233c}
+        .form-input:focus{border-color:#ef233c}
+        .modal-btn{background:linear-gradient(110deg,#ff5a5f,#ef233c);color:#1a0f00}
+        .modal-cancel{background:#ffffff0d;color:#cfc6d2;border:1px solid var(--card-border)}
+        .btn-red{border-color:#ff5a5f66;color:#ff7a7e;background:#ff5a5f0f}
+        .btn-red:hover{background:#ff5a5f22;border-color:#ff5a5f;box-shadow:none}
+
+        /* extra smooth */
+        html{scroll-behavior:smooth}
+        @keyframes zxFadeUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+        @keyframes zxPop{from{opacity:0;transform:translateY(10px) scale(.96)}to{opacity:1;transform:none}}
+        @keyframes zxFade{from{opacity:0}to{opacity:1}}
+        .welcome-line{animation:zxFadeUp .6s cubic-bezier(.22,.8,.26,1) both}
+        .stat-card{animation:zxFadeUp .6s cubic-bezier(.22,.8,.26,1) both}
+        .stat-card:nth-child(2){animation-delay:.08s}
+        .server-card{animation:zxFadeUp .6s cubic-bezier(.22,.8,.26,1) both}
+        .server-card:nth-of-type(2){animation-delay:.06s}.server-card:nth-of-type(3){animation-delay:.12s}.server-card:nth-of-type(4){animation-delay:.18s}.server-card:nth-of-type(n+5){animation-delay:.24s}
+        .modal-bg.show{animation:zxFade .3s ease both}
+        .modal-bg.show .modal{animation:zxPop .4s cubic-bezier(.22,.8,.26,1) both}
+        .server-card,.stat-card,.action-btn,.fab,.modal-btn,.btn,.nav-toggle,.side-nav a,.form-input,.count-chip,.status-badge{transition:all .35s cubic-bezier(.22,.8,.26,1)}
+        .server-card:hover,.stat-card:hover{transform:translateY(-2px)}
+        .action-btn:active,.modal-btn:active,.btn:active,.fab:active{transform:scale(.96);transition-duration:.12s}
+        .side-nav{transition:transform .45s cubic-bezier(.22,.8,.26,1)}
+        .nav-shade{transition:opacity .4s ease,visibility .4s}
+        @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+    </style>
+</head>
+<body>
+    <canvas id="matrix"></canvas>
+
+    <button class="nav-toggle" type="button" aria-label="Open menu" onclick="toggleNav()">☰</button>
+    <div class="nav-shade" id="navShade" onclick="toggleNav()"></div>
+    <nav class="side-nav" id="sideNav">
+        <div class="nav-brand">BODI HOSTING</div>{% if is_admin %}<a href="/admin/users">إدارة المستخدمين</a>{% endif %}
+        <a href="/dashboard">⌂ &nbsp; Dashboard</a>
+        <a href="#projects">▦ &nbsp; Projects</a>
+        <a href="#" onclick="document.getElementById('createModal').classList.add('show');toggleNav();return false">＋ &nbsp; New project</a>
+        <a href="/logout">↪ &nbsp; Logout</a>
+    </nav>
+    <header>
+        <div class="logo">
+            <img class="logo-icon" src="/static/bodi-logo.png" alt="Bodi Hosting" style="width:42px;height:42px;object-fit:contain">
+            <span class="logo-name">{{ site_name }}</span>
+        </div>
+        <div class="header-stats" style="display:none">
+            <span>CPU <strong id="statCpu">--%</strong></span>
+            <span>RAM <strong id="statRam">--%</strong></span>
+            <span>DISK <strong id="statDisk">--%</strong></span>
+        </div>
+        <div class="header-right">
+            <a href="/logout" class="btn btn-red">LOGOUT</a>
+        </div>
+    </header>
+
+    <main id="projects">
+        <div class="welcome-line"><div><small>WORKSPACE / OVERVIEW</small><h1>Project dashboard</h1><p>Manage your applications and files.</p></div><div class="count-chip">{{ running }} / {{ total }} ACTIVE</div></div>
+
+        {% if servers %}
+            {% for name, cfg in servers.items() %}
+            <div class="server-card {{ cfg.status }}">
+                <div class="server-top">
+                    <span class="server-name">{{ name.upper() }}</span>
+                    <span class="status-badge {{ cfg.status }}">{{ cfg.status.upper() }}</span>
+                </div>
+                <div class="server-sub">⚡ {{ cfg.runtime }} • {{ cfg.main_file or 'main.py' }}</div>
+                <div class="actions">
+                    {% if cfg.status == 'running' %}
+                    <form action="/server/{{ name }}/stop" method="POST" style="display:inline">
+                        <button class="action-btn" style="color:#ef4444; border-color: rgba(239, 68, 68, 0.3);" title="Stop">Stop ■</button>
+                    </form>
+                    {% else %}
+                    <form action="/server/{{ name }}/start" method="POST" style="display:inline">
+                        <button class="action-btn" style="color:var(--ac); border-color: var(--ac-dim);" title="Start">Start ▶</button>
+                    </form>
+                    {% endif %}
+                    
+                    <a href="/server/{{ name }}" class="action-btn" title="View Console">Console ⚙️</a>
+                    
+                    <form action="/server/{{ name }}/upload" method="POST" enctype="multipart/form-data" style="display:inline">
+                        <input type="file" id="upload-{{ name }}" name="file" accept=".zip,.py,.js,.ts,.html,.css,.json,.txt,.md,.sh" style="display:none" onchange="this.form.submit()">
+                        <button type="button" class="action-btn" title="Upload Files" onclick="document.getElementById('upload-{{ name }}').click()">Upload 📁</button>
+                    </form>
+
+                    <form action="/server/delete/{{ name }}" method="POST" style="display:inline" onsubmit="return confirm('Delete {{ name }}?')">
+                        <button class="action-btn" style="color:#ef4444" title="Delete">🗑</button>
+                    </form>
+                </div>
+            </div>
+            {% endfor %}
+        {% endif %}
+    </main>
+
+    <button class="fab" onclick="document.getElementById('createModal').classList.add('show')">+</button>
+
+    <div id="createModal" class="modal-bg" onclick="if(event.target===this)this.classList.remove('show')">
+        <div class="modal">
+            <div class="modal-title">NEW PROJECT</div>
+            <form action="/server/create" method="POST">
+                <div class="form-group">
+                    <label class="form-label">PROJECT NAME</label>
+                    <input class="form-input" name="name" placeholder="my-bot" required autofocus>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">RUNTIME</label>
+                    <select class="form-input" name="runtime">
+                        <option value="python">Python</option>
+                        <option value="node">Node.js</option>
+                        <option value="static">Static</option>
+                    </select>
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="modal-btn modal-cancel" onclick="document.getElementById('createModal').classList.remove('show')">CANCEL</button>
+                    <button type="submit" class="modal-btn">CREATE</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('matrix');
+        const ctx = canvas.getContext('2d');
+
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        resizeCanvas();
+        window.addEventListener('resize', resizeCanvas);
+
+        const chars = '0123456789アァカサタナハマヤャラワガザダバパイィキシチニヒミリヰギジヂビピウゥクスツヌフムユュルグズブヅプエェケセテネヘメレヱゲゼデベペオォコソトノホモヨョロヲゴゾドボポヴッン';
+        const fontSize = 14;
+        const cols = Math.floor(canvas.width / fontSize);
+        const drops = Array(cols).fill(1);
+
+        function drawMatrix() {
+            ctx.fillStyle = 'rgba(8, 9, 14, 0.15)'; 
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            ctx.fillStyle = '{{ theme_color }}';
+            ctx.font = fontSize + 'px monospace';
+
+            for (let i = 0; i < drops.length; i++) {
+                const text = chars[Math.floor(Math.random() * chars.length)];
+                ctx.fillText(text, i * fontSize, drops[i] * fontSize);
+
+                if (drops[i] * fontSize > canvas.height && Math.random() > 0.975) {
+                    drops[i] = 0;
+                }
+                drops[i]++;
+            }
+        }
+        setInterval(drawMatrix, 40);
+
+        function toggleNav(){document.getElementById('sideNav').classList.toggle('open');document.getElementById('navShade').classList.toggle('open');}
+        document.addEventListener('keydown',e=>{if(e.key==='Escape'){document.getElementById('sideNav').classList.remove('open');document.getElementById('navShade').classList.remove('open')}});
+    </script>
+</body>
+</html>

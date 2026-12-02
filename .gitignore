@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+servers/
+*.log
+
+# Private hosting data
+data.json
+*.backup
+.env
+.env.*
+!.env.example
+servers/
+*.log

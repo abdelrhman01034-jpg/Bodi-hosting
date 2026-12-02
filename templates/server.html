@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ server_name.upper() }} — {{ site_name }}</title>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        :root{--ac:{{ theme_color }};--ac-dim:{{ theme_color }}88;--ac-lite:{{ theme_color }}11;}
+        *{margin:0;padding:0;box-sizing:border-box}
+        body{background:#06010f;color:#e5e7eb;font-family:'JetBrains Mono',monospace;min-height:100vh;position:relative}
+        
+        #matrix{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1;pointer-events:none}
+        
+        header{background:rgba(10, 0, 21, 0.85);backdrop-filter:blur(10px);border-bottom:3px solid var(--ac-dim);padding:12px 20px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:50}
+        .logo{display:flex;align-items:center;gap:8px}
+        .logo-skull{font-size:20px;filter:drop-shadow(0 0 6px var(--ac))}
+        .logo-name{color:var(--ac);font-weight:700;font-size:15px;letter-spacing:1px;text-shadow:0 0 8px var(--ac)}
+        
+        .btn{padding:6px 14px;border-radius:8px;font-family:inherit;font-size:11px;font-weight:700;cursor:pointer;border:2px solid;transition:all .2s;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+        .btn-red{border-color:#ef444488;color:#ef4444;background:transparent}
+        .btn-red:hover{background:#ef444411}
+
+        main{padding:20px;max-width:750px;margin:0 auto;position:relative;z-index:2}
+        
+        /* Top Navigation Header */
+        .top-nav{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+        .btn-back{border-color:var(--ac-dim);color:var(--ac);background:transparent}
+        .status-pill{font-size:11px;font-weight:700;letter-spacing:1px;display:flex;align-items:center;gap:6px}
+        .status-dot{width:8px;height:8px;border-radius:50%;background:#ef4444}
+        .status-dot.running{background:var(--ac);box-shadow:0 0 8px var(--ac)}
+
+        /* Main Action Buttons Grid */
+        .control-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:12px}
+        .ctrl-btn{padding:12px;border-radius:10px;font-family:inherit;font-size:12px;font-weight:700;cursor:pointer;border:2px solid;background:rgba(10, 0, 21, 0.85);backdrop-filter:blur(10px);transition:all .2s;display:flex;align-items:center;justify-content:center;gap:6px;width:100%}
+        
+        .btn-start{border-color:var(--ac);color:var(--ac);background:var(--ac-lite)}
+        .btn-start:hover{background:var(--ac);color:#000;box-shadow:0 0 15px var(--ac-dim)}
+        .btn-restart{border-color:var(--ac-dim);color:var(--ac)}
+        .btn-restart:hover{background:var(--ac-lite)}
+        .btn-stop{border-color:#ef444488;color:#ef4444}
+        .btn-stop:hover{background:#ef444422}
+        
+        .btn-delete-full{width:100%;padding:12px;border-radius:10px;font-family:inherit;font-size:12px;font-weight:700;cursor:pointer;border:2px solid #ef444488;color:#ef4444;background:rgba(10, 0, 21, 0.85);margin-bottom:20px;display:flex;align-items:center;justify-content:center;gap:8px;transition:all .2s}
+        .btn-delete-full:hover{background:#ef444422;border-color:#ef4444}
+
+        /* Tabs */
+        .tabs{display:flex;gap:8px;margin-bottom:16px;background:rgba(10, 0, 21, 0.85);padding:6px;border-radius:10px;border:2px solid #1a0a2a}
+        .tab-btn{flex:1;padding:8px;border:none;background:transparent;color:#6b7280;font-family:inherit;font-size:11px;font-weight:700;cursor:pointer;border-radius:6px;transition:all .2s;text-align:center}
+        .tab-btn.active{background:var(--ac-lite);color:var(--ac);border:1px solid var(--ac-dim)}
+
+        .tab-content{display:none}
+        .tab-content.active{display:block}
+
+        /* Console Box & Cards */
+        .console-box{background:rgba(6, 1, 15, 0.95);border:2px solid var(--ac-dim);border-radius:12px;overflow:hidden;box-shadow:0 0 20px var(--ac-lite)}
+        .console-header{padding:10px 14px;background:rgba(10, 0, 21, 0.9);border-bottom:2px solid var(--ac-dim);display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--ac)}
+        .console-tools{display:flex;gap:6px}
+        .tool-btn{padding:4px 8px;border-radius:5px;font-size:9px;font-family:inherit;font-weight:700;cursor:pointer;background:transparent;border:1px solid}
+        
+        .console-body{padding:14px;height:350px;overflow-y:auto;font-size:12px;color:var(--ac);line-height:1.5;white-space:pre-wrap;word-break:break-all}
+        
+        /* Input Fields */
+        .cmd-bar{padding:10px 14px;border-top:2px solid var(--ac-dim);background:rgba(10, 0, 21, 0.9);display:flex;align-items:center;gap:8px}
+        .cmd-input{background:transparent;border:none;color:var(--ac);font-family:inherit;font-size:12px;outline:none;width:100%}
+
+        .chips{display:flex;flex-wrap:wrap;gap:8px}
+        .chip{padding:7px 12px;border-radius:999px;border:1px solid var(--ac-dim);background:var(--ac-lite);color:var(--ac);font-family:inherit;font-size:11px;font-weight:700;cursor:pointer;transition:all .15s}
+        .chip:active{transform:scale(.95)}
+        .chip.busy{opacity:.5;pointer-events:none}
+        .chip.done{background:var(--ac);color:#000}
+        /* Upload Zone */
+        .file-upload-zone{border:2px dashed var(--ac-dim);padding:30px;text-align:center;border-radius:10px;background:var(--ac-lite);cursor:pointer;margin-bottom:15px;transition:all .2s}
+        .file-upload-zone:hover{background:rgba(10, 0, 21, 0.85);border-color:var(--ac)}
+
+        /* red + yellow smooth theme */
+        :root{--ac:#ef233c;--ac2:#ff5a5f;--ac-dim:#ef233c66;--ac-lite:#ef233c14}
+        body{background:radial-gradient(ellipse at 50% 0%,#260b10 0,transparent 48%),#0d0b14}
+        #matrix{opacity:.12}
+        header{background:rgba(16,12,22,.9);border-bottom:1px solid #ef233c44}
+        .logo-skull,.logo-name{text-shadow:none}
+        .btn,.ctrl-btn,.tab-btn,.tool-btn,.chip,.btn-delete-full{transition:all .3s ease}
+        .btn-red,.btn-stop,.btn-delete-full{border-color:#ff5a5f88;color:#ff7a7e}
+        .btn-red:hover,.btn-stop:hover,.btn-delete-full:hover{background:#ff5a5f22;border-color:#ff5a5f}
+        .btn-start{border-color:#ef233c;color:#ff7a86;background:#ef233c14}
+        .btn-start:hover{background:linear-gradient(110deg,#ff5a5f,#ef233c);color:#1a0f00;border-color:#ef233c;box-shadow:0 6px 18px #ef233c33}
+        .btn-restart{border-color:#ff536488;color:#ff5364}
+        .btn-restart:hover{background:#ff536418}
+        .ctrl-btn{background:rgba(22,16,28,.9)}
+        .console-box{border-color:#ef233c44;box-shadow:none}
+        .console-body{color:#ffe08a}
+        .status-dot{background:#ff5a5f}
+        .status-dot.running{background:#ef233c;box-shadow:0 0 6px #ef233c88}
+        .chip{border-color:#ef233c66;color:#ff7a86}
+        .chip:hover{background:#ef233c22}
+        .chip.done{background:linear-gradient(110deg,#ff5a5f,#ef233c);color:#1a0f00;border-color:transparent}
+        .tab-btn.active{background:#ef233c14;color:#ff7a86;border:1px solid #ef233c66}
+
+        /* extra smooth */
+        html{scroll-behavior:smooth}
+        @keyframes zxFadeUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+        @keyframes zxFade{from{opacity:0}to{opacity:1}}
+        .top-nav,.control-grid,.btn-delete-full,.tabs{animation:zxFadeUp .55s cubic-bezier(.22,.8,.26,1) both}
+        .control-grid{animation-delay:.05s}.btn-delete-full{animation-delay:.1s}.tabs{animation-delay:.15s}
+        .tab-content.active{animation:zxFadeUp .45s cubic-bezier(.22,.8,.26,1) both}
+        .btn,.ctrl-btn,.tab-btn,.tool-btn,.chip,.btn-delete-full,.cmd-input,.file-upload-zone,.console-box{transition:all .35s cubic-bezier(.22,.8,.26,1)}
+        .ctrl-btn:hover,.btn-delete-full:hover{transform:translateY(-1px)}
+        .ctrl-btn:active,.btn:active,.chip:active,.tool-btn:active,.tab-btn:active{transform:scale(.96);transition-duration:.12s}
+        .chip:hover{transform:translateY(-1px)}
+        .console-body{scroll-behavior:smooth}
+        .cmd-input:focus{box-shadow:0 0 0 3px #ef233c1a;border-color:#ef233c}
+        #fileListContainer li{animation:zxFade .4s ease both;transition:all .3s cubic-bezier(.22,.8,.26,1)}
+        #fileListContainer li:hover{background:#ef233c10!important}
+        @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+    </style>
+</head>
+<body>
+    <canvas id="matrix"></canvas>
+
+    <header>
+        <div class="logo">
+            <img src="/static/bodi-logo.png" alt="Bodi Hosting" style="width:38px;height:38px;object-fit:contain">
+            <span class="logo-name">{{ site_name }}</span>
+        </div>
+        <a href="/logout" class="btn btn-red">↳ Logout</a>
+    </header>
+
+    <main>
+        <!-- Top Nav -->
+        <div class="top-nav">
+            <a href="/dashboard" class="btn btn-back">← BACK</a>
+            <div class="status-pill">
+                <span class="status-dot {{ 'running' if config.status == 'running' else '' }}"></span>
+                <span style="color: {{ '#ef233c' if config.status == 'running' else '#ff5a5f' }}">
+                    {{ config.status.upper() }}
+                </span>
+            </div>
+        </div>
+
+        <!-- Control Buttons -->
+        <div class="control-grid">
+            <button class="ctrl-btn btn-start" onclick="startServer()">▶ START</button>
+            <button class="ctrl-btn btn-restart" onclick="restartServer()">↻ RESTART</button>
+            <button class="ctrl-btn btn-stop" onclick="stopServer()">■ STOP</button>
+        </div>
+
+        <form action="/server/delete/{{ server_name }}" method="POST" onsubmit="return confirm('Delete {{ server_name }}?')">
+            <button type="submit" class="btn-delete-full">🗑 DELETE SERVER</button>
+        </form>
+
+        <!-- Navigation Tabs -->
+        <div class="tabs">
+            <button class="tab-btn active" onclick="switchTab('logs', event)">LOGS</button>
+            <button class="tab-btn" onclick="switchTab('files', event)">FILES</button>
+            <button class="tab-btn" onclick="switchTab('packages', event)">PACKAGES</button>
+            <button class="tab-btn" onclick="switchTab('settings', event)">SETTINGS</button>
+        </div>
+
+        <!-- 1. LOGS TAB -->
+        <div id="tab-logs" class="tab-content active">
+            <div class="console-box">
+                <div class="console-header">
+                    <div>&gt;_ CONSOLE <span style="font-size:9px;opacity:0.7">● {{ server_name }}</span></div>
+                    <div class="console-tools">
+                        <button class="tool-btn" style="border-color:#ef4444;color:#ef4444" onclick="clearLogs()">✕ CLEAR</button>
+                        <button class="tool-btn" style="border-color:var(--ac);color:var(--ac)" onclick="fetchLogs()">↻ REFRESH</button>
+                    </div>
+                </div>
+                <div id="logsBody" class="console-body">Loading console logs...</div>
+                
+                <div class="cmd-bar">
+                    <span style="color:var(--ac);font-weight:700">&gt;</span>
+                    <input type="text" id="cmdInput" class="cmd-input" placeholder="Type a command..." onkeydown="if(event.key==='Enter')execCmd()">
+                </div>
+            </div>
+        </div>
+
+        <!-- 2. FILES TAB (UPLOAD + FILE LIST) -->
+        <div id="tab-files" class="tab-content">
+            <div class="console-box" style="padding:20px">
+                <div style="margin-bottom:12px;font-size:12px;color:var(--ac);font-weight:700">📁 UPLOAD SERVER FILES</div>
+                
+                <form action="/server/{{ server_name }}/upload" method="POST" enctype="multipart/form-data">
+                    <div class="file-upload-zone" onclick="document.getElementById('fileInput').click()">
+                        <div style="font-size:30px;margin-bottom:8px">📤</div>
+                        <div style="font-size:12px;color:var(--ac)">Click or Drag files to Upload (.zip, .py, .js)</div>
+                        <input type="file" id="fileInput" name="file" style="display:none" onchange="this.form.submit()">
+                    </div>
+                    <button type="submit" class="btn btn-start" style="width:100%;margin-bottom:20px">UPLOAD NOW</button>
+                </form>
+
+                <div style="margin-bottom:10px;font-size:12px;color:var(--ac);font-weight:700;border-top:1px solid var(--ac-dim);padding-top:15px">
+                    📋 UPLOADED FILES LIST
+                </div>
+
+                <div id="fileListContainer" style="max-height: 220px; overflow-y: auto;">
+                    {% if files %}
+                        <ul style="list-style:none;padding:0;margin:0">
+                            {% for file in files %}
+                            <li style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;background:rgba(10, 0, 21, 0.6);border:1px solid var(--ac-dim);border-radius:6px;margin-bottom:6px;font-size:11px;color:var(--ac)">
+                                <span>📄 {{ file.name if file.name is defined else file }}</span>
+                                <button onclick="deleteFile('{{ file.path if file.path is defined else file }}')" class="btn btn-red" style="padding:2px 8px;font-size:9px">🗑 DELETE</button>
+                            </li>
+                            {% endfor %}
+                        </ul>
+                    {% else %}
+                        <div style="font-size:11px;color:#6b7280;text-align:center;padding:12px;border:1px dashed #374151;border-radius:6px">
+                            No files uploaded yet.
+                        </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+
+
+
+        <!-- 3. PACKAGES TAB -->
+        <div id="tab-packages" class="tab-content">
+            <div class="console-box" style="padding:20px">
+                <div style="margin-bottom:12px;font-size:12px;color:var(--ac);font-weight:700">📦 INSTALL PACKAGES / MODULES</div>
+                <p style="font-size:10px;color:#9ca3af;margin-bottom:12px">Tap a package to install it, or type any name below.</p>
+
+                <div style="display:flex;gap:10px;margin-bottom:16px">
+                    <input type="text" id="pkgInput" class="cmd-input" style="border:1px solid var(--ac-dim);padding:10px;border-radius:6px" placeholder="Package name (e.g. requests)" onkeydown="if(event.key==='Enter')installPackage()">
+                    <button class="btn btn-start" onclick="installPackage()">INSTALL</button>
+                </div>
+
+                <div id="pkgChips" class="chips"></div>
+                <div id="pkgMsg" style="font-size:10px;color:var(--ac);margin-top:12px;min-height:14px"></div>
+            </div>
+        </div>
+
+        <!-- 4. SETTINGS TAB -->
+        <div id="tab-settings" class="tab-content">
+            <div class="console-box" style="padding:20px">
+                <div style="margin-bottom:12px;font-size:12px;color:var(--ac);font-weight:700">⚙️ SERVER CONFIGURATION</div>
+                
+                <label style="font-size:10px;color:#9ca3af">MAIN FILE</label>
+                <input type="text" id="mainFileInput" class="cmd-input" style="border:1px solid var(--ac-dim);padding:8px;border-radius:6px;margin-bottom:12px" value="{{ config.main_file or '' }}" placeholder="e.g. main.py / index.js">
+                
+                <label style="font-size:10px;color:#9ca3af">CUSTOM COMMAND (OPTIONAL)</label>
+                <input type="text" id="mainCmdInput" class="cmd-input" style="border:1px solid var(--ac-dim);padding:8px;border-radius:6px;margin-bottom:16px" value="{{ config.main_command or '' }}" placeholder="e.g. python3 main.py">
+                
+                <button class="btn btn-start" style="width:100%" onclick="saveSettings()">SAVE SETTINGS</button>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        // Matrix Background
+        const canvas = document.getElementById('matrix');
+        const ctx = canvas.getContext('2d');
+        function resizeCanvas() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+        resizeCanvas();
+        window.addEventListener('resize', resizeCanvas);
+        const chars = '0123456789アァカサタナハマヤャラワガザダバパイィキシチニヒミリヰギジヂビピウゥクスツヌフムユュルグズブヅプエェケセテネヘメレヱゲゼデベペオォコソトノホモヨョロヲゴゾドボポヴッン';
+        const fontSize = 14;
+        const drops = Array(Math.floor(canvas.width / fontSize)).fill(1);
+
+        function drawMatrix() {
+            ctx.fillStyle = 'rgba(13, 11, 20, 0.12)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            ctx.font = fontSize + 'px monospace';
+            for (let i = 0; i < drops.length; i++) {
+                ctx.fillStyle = (i % 2) ? '#ff5a5f' : '#ef233c';
+                ctx.fillText(chars[Math.floor(Math.random() * chars.length)], i * fontSize, drops[i] * fontSize);
+                if (drops[i] * fontSize > canvas.height && Math.random() > 0.975) drops[i] = 0;
+                drops[i]++;
+            }
+        }
+        setInterval(drawMatrix, 50);
+
+        // Tab Switching Fix
+        function switchTab(name, evt) {
+            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+            document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+            if(evt) evt.target.classList.add('active');
+            const target = document.getElementById('tab-' + name);
+            if(target) target.classList.add('active');
+        }
+
+        // Server Actions
+        async function startServer() {
+            await fetch('/server/{{ server_name }}/start', { method: 'POST' });
+            location.reload();
+        }
+
+        async function stopServer() {
+            await fetch('/server/{{ server_name }}/stop', { method: 'POST' });
+            location.reload();
+        }
+
+        async function restartServer() {
+            await stopServer();
+            setTimeout(startServer, 1000);
+        }
+
+        // Logs Operations
+        async function fetchLogs() {
+            try {
+                const res = await fetch('/server/{{ server_name }}/logs');
+                const data = await res.json();
+                const box = document.getElementById('logsBody');
+                box.textContent = data.logs || 'No logs found.';
+                box.scrollTop = box.scrollHeight;
+            } catch(e) {}
+        }
+        setInterval(fetchLogs, 3000);
+        fetchLogs();
+
+        async function clearLogs() {
+            await fetch('/server/{{ server_name }}/logs/clear', { method: 'POST' });
+            fetchLogs();
+        }
+
+        // Command Execution & Package Install
+        async function sendCommand(cmd) {
+            await fetch('/server/{{ server_name }}/exec', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ command: cmd })
+            });
+            switchTab('logs');
+            setTimeout(fetchLogs, 500);
+        }
+
+        async function execCmd() {
+            const input = document.getElementById('cmdInput');
+            const cmd = input.value.trim();
+            if(!cmd) return;
+            input.value = '';
+            await sendCommand(cmd);
+        }
+
+        const PY_PKGS = ['requests','aiohttp','httpx','flask','fastapi','uvicorn','gunicorn','python-telegram-bot','pyTelegramBotAPI','aiogram','telethon','pyrogram','tgcrypto','discord.py','py-cord','nextcord','disnake','python-dotenv','pandas','numpy','scipy','matplotlib','Pillow','opencv-python-headless','beautifulsoup4','lxml','selenium','playwright','scrapy','pymongo','motor','redis','sqlalchemy','psycopg2-binary','mysql-connector-python','aiosqlite','cryptography','pycryptodome','PyJWT','bcrypt','loguru','colorama','rich','tqdm','pydantic','pyyaml','psutil','schedule','APScheduler','websockets','python-socketio','yt-dlp','pytube','gTTS','pyttsx3','openai','anthropic','google-generativeai','groq','langchain','transformers','torch','scikit-learn','tensorflow','qrcode','pyfiglet','emoji','pytz','python-dateutil','aiofiles','uvloop','ujson','orjson','speedtest-cli','pyshorteners','fake-useragent','cloudscraper','telegraph','Telethon','pyngrok'];
+        const NODE_PKGS = ['express','discord.js','telegraf','node-telegram-bot-api','grammy','whatsapp-web.js','@whiskeysockets/baileys','axios','node-fetch','got','cheerio','puppeteer','playwright','socket.io','ws','cors','body-parser','cookie-parser','express-session','dotenv','mongoose','mongodb','redis','ioredis','mysql2','pg','sequelize','sqlite3','better-sqlite3','jsonwebtoken','bcryptjs','moment','dayjs','lodash','chalk','colors','nodemon','pm2','multer','sharp','jimp','canvas','ffmpeg-static','fluent-ffmpeg','ytdl-core','yt-search','openai','@anthropic-ai/sdk','@google/generative-ai','node-cron','uuid','qrcode','qrcode-terminal','pino','winston','typescript','ts-node','cross-env','compression','helmet','morgan'];
+        const RUNTIME = "{{ config.runtime or 'python' }}";
+
+        function renderChips() {
+            const list = RUNTIME === 'node' ? NODE_PKGS : PY_PKGS;
+            const box = document.getElementById('pkgChips');
+            box.innerHTML = '';
+            list.forEach(p => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'chip';
+                b.textContent = p;
+                b.onclick = () => installPackage(p, b);
+                box.appendChild(b);
+            });
+        }
+        renderChips();
+
+        async function installPackage(pkgName, chip) {
+            const input = document.getElementById('pkgInput');
+            const pkg = (pkgName || input.value).trim();
+            const msg = document.getElementById('pkgMsg');
+            if (!pkg) { msg.textContent = 'Enter a package name!'; return; }
+            if (chip) chip.classList.add('busy');
+            msg.textContent = 'Installing ' + pkg + ' ...';
+            try {
+                const res = await fetch('/server/{{ server_name }}/packages/install', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ name: pkg })
+                });
+                const d = await res.json();
+                msg.textContent = d.success ? '✔ ' + d.message : '✕ ' + (d.error || 'Failed');
+                if (d.success) {
+                    if (chip) chip.classList.add('done');
+                    if (!pkgName) input.value = '';
+                }
+            } catch (e) {
+                msg.textContent = '✕ Network error';
+            }
+            if (chip) chip.classList.remove('busy');
+            setTimeout(fetchLogs, 800);
+        }
+
+        // Settings Save
+        async function saveSettings() {
+            const mf = document.getElementById('mainFileInput').value.trim();
+            const mc = document.getElementById('mainCmdInput').value.trim();
+            await fetch('/server/{{ server_name }}/settings', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ main_file: mf, main_command: mc })
+            });
+            alert('Settings saved successfully!');
+        }
+
+        // Delete Uploaded File
+        async function deleteFile(filename) {
+            if(!confirm(`Delete ${filename}?`)) return;
+            
+            try {
+                const res = await fetch(`/server/{{ server_name }}/file/delete`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ filename: filename })
+                });
+                if(res.ok) {
+                    location.reload();
+                } else {
+                    alert('Could not delete file.');
+                }
+            } catch(e) {
+                alert('Error deleting file.');
+            }
+        }
+    </script>
+</body>
+</html>
