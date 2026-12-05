@@ -25,7 +25,6 @@ from cryptography.fernet import Fernet, InvalidToken
 app = Flask(__name__)
 PLATFORM_SECRET_KEY = os.environ.get("SECRET_KEY", "")
 app.secret_key = PLATFORM_SECRET_KEY or os.urandom(32).hex()
-app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
 
 # Secure session cookies
 app.config.update(
@@ -36,6 +35,7 @@ app.config.update(
     ),
 )
 
+app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
 
 @app.errorhandler(413)
 def request_too_large(_error):
