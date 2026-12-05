@@ -112,6 +112,34 @@
         #fileListContainer li{animation:zxFade .4s ease both;transition:all .3s cubic-bezier(.22,.8,.26,1)}
         #fileListContainer li:hover{background:#ef233c10!important}
         @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+    
+        .bodi-spinner{display:inline-block;width:12px;height:12px;border:2px solid currentColor;border-left-color:transparent;border-radius:50%;vertical-align:-2px;margin-inline-end:6px;animation:bodiSpin .7s linear infinite}
+        @keyframes bodiSpin{to{transform:rotate(360deg)}}
+
+        /* Environment panel refresh */
+        .env-panel{padding:20px;background:linear-gradient(145deg,rgba(30,19,31,.96),rgba(13,10,20,.98));border:1px solid #ef536044;border-radius:18px;box-shadow:0 14px 36px #0005;overflow:hidden}
+        .env-heading{display:flex;align-items:center;gap:12px;margin-bottom:8px}
+        .env-icon{width:42px;height:42px;display:grid;place-items:center;border-radius:13px;background:linear-gradient(145deg,#ef233c28,#ff5a5f0c);border:1px solid #ef536055;font-size:20px}
+        .env-title{font-size:14px;font-weight:700;color:#ffe5e8;letter-spacing:.3px}
+        .env-subtitle{font-size:11px;color:#a7a1ad;line-height:1.8;margin:0 0 18px 54px}
+        .env-note{display:flex;gap:10px;align-items:flex-start;padding:12px 13px;border:1px solid #e7a64b55;background:#e7a64b0d;border-radius:12px;color:#f0c98e;font-size:11px;line-height:1.7;margin-bottom:18px}
+        .env-form{display:grid;grid-template-columns:1fr;gap:8px;margin-bottom:20px}
+        .env-label{font-size:10px;font-weight:700;letter-spacing:1px;color:#c9bdc8;margin-top:5px}
+        .env-input{width:100%;min-width:0;background:#090711;border:1px solid #ffffff1c;border-radius:10px;padding:13px 14px;color:#f8edf0;font:12px 'JetBrains Mono',monospace;outline:none;transition:border-color .2s,box-shadow .2s}
+        .env-input:focus{border-color:#ef5360;box-shadow:0 0 0 3px #ef233c18}
+        .env-input::placeholder{color:#716b78}
+        .env-save{width:100%;min-height:44px;border:0;border-radius:10px;background:linear-gradient(110deg,#ff626b,#e9233d);color:#fff;font:700 11px 'JetBrains Mono',monospace;letter-spacing:.5px;cursor:pointer;box-shadow:0 7px 18px #ef233c25}
+        .env-save:disabled{opacity:.4;cursor:not-allowed;box-shadow:none}
+        .env-message{font-size:11px;color:#ff9ca5;min-height:16px}
+        .env-list-wrap{border-top:1px solid #ffffff16;padding-top:17px}
+        .env-list-title{font-size:10px;color:#d9a1a8;font-weight:700;letter-spacing:1px;margin-bottom:12px}
+        .env-item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px;background:#ffffff06;border:1px solid #ffffff14;border-radius:11px;margin-bottom:8px;font-size:11px}
+        .env-key{color:#f2e8ec;overflow-wrap:anywhere}
+        .env-mask{color:#77717d;margin-inline-start:8px;letter-spacing:1px}
+        .env-empty{display:flex;flex-direction:column;align-items:center;gap:7px;text-align:center;color:#99919f;padding:22px 12px;border:1px dashed #ffffff20;border-radius:12px;font-size:11px;line-height:1.7}
+        .env-empty-icon{font-size:23px;opacity:.75}
+        @media(max-width:520px){.env-panel{padding:16px}.env-subtitle{margin-left:0}.tabs{overflow-x:auto;justify-content:flex-start;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}.tab-btn{flex:0 0 auto;padding:9px 11px;white-space:nowrap}}
+    
     </style>
 </head>
 <body>
@@ -152,8 +180,12 @@
         <div class="tabs">
             <button class="tab-btn active" onclick="switchTab('logs', event)">LOGS</button>
             <button class="tab-btn" onclick="switchTab('files', event)">FILES</button>
+            <button class="tab-btn" onclick="switchTab('workspace', event)">WORKSPACE</button>
+            {% if config.runtime in ['python', 'node'] %}
             <button class="tab-btn" onclick="switchTab('packages', event)">PACKAGES</button>
+            {% endif %}
             <button class="tab-btn" onclick="switchTab('settings', event)">SETTINGS</button>
+            <button class="tab-btn" onclick="switchTab('environment', event)">ENVIRONMENT</button>
         </div>
 
         <!-- 1. LOGS TAB -->
@@ -180,13 +212,19 @@
             <div class="console-box" style="padding:20px">
                 <div style="margin-bottom:12px;font-size:12px;color:var(--ac);font-weight:700">📁 UPLOAD SERVER FILES</div>
                 
-                <form action="/server/{{ server_name }}/upload" method="POST" enctype="multipart/form-data">
+                <form id="serverUploadForm" action="/server/{{ server_name }}/upload" method="POST" enctype="multipart/form-data" onsubmit="return uploadServerFiles(event)">
                     <div class="file-upload-zone" onclick="document.getElementById('fileInput').click()">
                         <div style="font-size:30px;margin-bottom:8px">📤</div>
                         <div style="font-size:12px;color:var(--ac)">Click or Drag files to Upload (.zip, .py, .js)</div>
-                        <input type="file" id="fileInput" name="file" style="display:none" onchange="this.form.submit()">
+                        <input type="file" id="fileInput" name="file" style="display:none" onchange="document.getElementById('serverUploadForm').requestSubmit()">
                     </div>
-                    <button type="submit" class="btn btn-start" style="width:100%;margin-bottom:20px">UPLOAD NOW</button>
+                    <button id="uploadButton" type="submit" class="btn btn-start" style="width:100%;margin-bottom:10px">UPLOAD NOW</button>
+                    <div id="uploadProgressWrap" style="display:none;margin-bottom:20px">
+                        <div id="uploadProgressText" style="font-size:11px;color:var(--ac);margin-bottom:7px">Preparing upload...</div>
+                        <div style="height:7px;background:#25212a;border-radius:20px;overflow:hidden">
+                            <div id="uploadProgressBar" style="height:100%;width:0%;background:var(--ac);transition:width .15s"></div>
+                        </div>
+                    </div>
                 </form>
 
                 <div style="margin-bottom:10px;font-size:12px;color:var(--ac);font-weight:700;border-top:1px solid var(--ac-dim);padding-top:15px">
@@ -214,7 +252,64 @@
 
 
 
+
+        <!-- BODI ADVANCED WORKSPACE -->
+        <div id="tab-workspace" class="tab-content">
+            <div class="console-box" style="padding:16px;margin-bottom:14px">
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+                    <strong style="color:var(--ac);font-size:12px">📁 FILE MANAGER & CODE EDITOR</strong>
+                    <span style="flex:1"></span>
+                    <button class="btn btn-start" onclick="workspaceNew('file')">+ FILE</button>
+                    <button class="btn btn-start" onclick="workspaceNew('dir')">+ FOLDER</button>
+                    <a class="btn btn-start" href="/server/{{ server_name }}/workspace/backup">⬇ BACKUP</a>
+                </div>
+                <div style="display:flex;gap:7px;margin-bottom:12px">
+                    <input id="workspaceSearch" class="cmd-input" placeholder="Search in files..." style="border:1px solid var(--ac-dim);padding:9px;border-radius:7px">
+                    <button class="btn btn-start" onclick="workspaceSearchFiles()">SEARCH</button>
+                </div>
+                <div id="workspaceSearchResults" style="font-size:11px;margin-bottom:10px"></div>
+                <div style="display:grid;grid-template-columns:minmax(130px, .8fr) minmax(0, 1.5fr);gap:12px">
+                    <div style="min-width:0">
+                        <div style="font-size:10px;color:var(--ac);margin-bottom:8px">PROJECT FILES</div>
+                        <div id="workspaceCrumb" style="font-size:10px;color:#aaa;margin-bottom:8px;word-break:break-all">/</div>
+                        <div id="workspaceTree" style="max-height:420px;overflow:auto;font-size:11px">Loading files...</div>
+                    </div>
+                    <div style="min-width:0">
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+                            <button class="btn btn-start" onclick="editorUndo()">↶ UNDO</button>
+                            <button class="btn btn-start" onclick="editorRedo()">↷ REDO</button>
+                            <button class="btn btn-start" onclick="saveEditor(true)">SAVE</button>
+                            <button class="btn btn-start" onclick="showFileHistory()">HISTORY</button>
+                            <label style="font-size:10px;color:#aaa;display:flex;align-items:center;gap:5px"><input type="checkbox" id="autoSaveToggle"> AUTO SAVE</label>
+                        </div>
+                        <div id="editorCurrentPath" style="font-size:10px;color:var(--ac);margin-bottom:7px">No file selected</div>
+                        <textarea id="codeEditor" spellcheck="false" autocapitalize="off" autocomplete="off" style="width:100%;height:330px;resize:vertical;background:#09070d;color:#e8e8e8;border:1px solid var(--ac-dim);border-radius:8px;padding:12px;font:12px/1.6 'JetBrains Mono',monospace;tab-size:4" placeholder="Select a text file to edit..."></textarea>
+                        <div id="editorStatus" style="font-size:10px;color:#aaa;margin-top:7px;min-height:16px"></div>
+                        <div id="historyList" style="font-size:10px;margin-top:8px"></div>
+                    </div>
+                </div>
+            </div>
+            <div class="console-box" style="padding:16px;margin-bottom:14px">
+                <div style="display:flex;justify-content:space-between;gap:10px;align-items:center">
+                    <strong style="font-size:12px;color:var(--ac)">♻ BACKUP RESTORE</strong>
+                    <form id="workspaceRestoreForm" style="display:flex;gap:7px;flex-wrap:wrap" onsubmit="restoreWorkspaceBackup(event)">
+                        <input type="file" id="workspaceBackupFile" accept=".zip" required style="max-width:180px;font-size:10px">
+                        <button class="btn btn-start">RESTORE ZIP</button>
+                    </form>
+                </div>
+                <div id="backupStatus" style="font-size:10px;color:#aaa;margin-top:8px"></div>
+            </div>
+            <div class="console-box" style="padding:16px">
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                    <strong style="font-size:12px;color:var(--ac)">📊 RESOURCE MONITOR</strong>
+                    <button class="btn btn-start" onclick="refreshWorkspaceResources()">REFRESH</button>
+                </div>
+                <div id="workspaceResources" style="font-size:11px;color:#ddd;line-height:2;margin-top:10px">Loading resource usage...</div>
+            </div>
+        </div>
+
         <!-- 3. PACKAGES TAB -->
+        {% if config.runtime in ['python', 'node'] %}
         <div id="tab-packages" class="tab-content">
             <div class="console-box" style="padding:20px">
                 <div style="margin-bottom:12px;font-size:12px;color:var(--ac);font-weight:700">📦 INSTALL PACKAGES / MODULES</div>
@@ -229,6 +324,7 @@
                 <div id="pkgMsg" style="font-size:10px;color:var(--ac);margin-top:12px;min-height:14px"></div>
             </div>
         </div>
+        {% endif %}
 
         <!-- 4. SETTINGS TAB -->
         <div id="tab-settings" class="tab-content">
@@ -239,14 +335,93 @@
                 <input type="text" id="mainFileInput" class="cmd-input" style="border:1px solid var(--ac-dim);padding:8px;border-radius:6px;margin-bottom:12px" value="{{ config.main_file or '' }}" placeholder="e.g. main.py / index.js">
                 
                 <label style="font-size:10px;color:#9ca3af">CUSTOM COMMAND (OPTIONAL)</label>
-                <input type="text" id="mainCmdInput" class="cmd-input" style="border:1px solid var(--ac-dim);padding:8px;border-radius:6px;margin-bottom:16px" value="{{ config.main_command or '' }}" placeholder="e.g. python3 main.py">
+                <input type="text" id="mainCmdInput" class="cmd-input" style="border:1px solid var(--ac-dim);padding:8px;border-radius:6px;margin-bottom:16px" value="{{ config.main_command or '' }}" placeholder="e.g. python main.py / npm start / php artisan serve">
                 
                 <button class="btn btn-start" style="width:100%" onclick="saveSettings()">SAVE SETTINGS</button>
             </div>
         </div>
+
+        <!-- 5. PROJECT ENVIRONMENT VARIABLES -->
+        <div id="tab-environment" class="tab-content">
+            <section class="env-panel">
+                <div class="env-heading">
+                    <div class="env-icon">🔐</div>
+                    <div class="env-title">Environment Variables</div>
+                </div>
+                <p class="env-subtitle">Manage private settings and API keys for this project. Saved values stay hidden.</p>
+                {% if not env_secret_ready %}
+                <div class="env-note"><span>⚠</span><span>Set a stable <b>SECRET_KEY</b> in Bodi Hosting service variables before saving project secrets.</span></div>
+                {% endif %}
+                {% if env_error %}
+                <div class="env-note"><span>!</span><span>{{ env_error }}</span></div>
+                {% endif %}
+                <div class="env-form">
+                    <label class="env-label" for="envName">VARIABLE NAME</label>
+                    <input id="envName" class="env-input" autocomplete="off" maxlength="128" placeholder="e.g. BOT_TOKEN">
+                    <label class="env-label" for="envValue">VALUE</label>
+                    <input id="envValue" class="env-input" type="password" autocomplete="new-password" placeholder="Enter your secret value">
+                    <button class="env-save" onclick="saveProjectEnv()" {% if not env_secret_ready %}disabled{% endif %}>＋ &nbsp; SAVE VARIABLE</button>
+                    <div id="envMessage" class="env-message" aria-live="polite"></div>
+                </div>
+                <div class="env-list-wrap">
+                    <div class="env-list-title">SAVED VARIABLES</div>
+                    <div id="envList">
+                        {% for key in env_keys %}
+                        <div data-env-key="{{ key }}" class="env-item">
+                            <span class="env-key">{{ key }}<span class="env-mask">••••••••</span></span>
+                            <button class="btn btn-red" style="padding:6px 10px;font-size:9px;flex-shrink:0" onclick="deleteProjectEnv('{{ key }}')">DELETE</button>
+                        </div>
+                        {% else %}
+                        <div id="envEmpty" class="env-empty"><span class="env-empty-icon">◇</span><b>No variables yet</b><span>Your saved project variables will appear here.</span></div>
+                        {% endfor %}
+                    </div>
+                </div>
+            </section>
+        </div>
     </main>
 
     <script>
+        async function saveProjectEnv() {
+            const nameInput = document.getElementById('envName');
+            const valueInput = document.getElementById('envValue');
+            const message = document.getElementById('envMessage');
+            const name = nameInput.value.trim();
+            if (!name || valueInput.value.length === 0) {
+                message.textContent = 'Enter both a variable name and value.';
+                return;
+            }
+            message.textContent = 'Saving securely...';
+            try {
+                const response = await fetch('/server/{{ server_name }}/env', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({name, value: valueInput.value})
+                });
+                const result = await response.json();
+                if (!response.ok || !result.success) throw new Error(result.error || 'Could not save variable.');
+                nameInput.value = '';
+                valueInput.value = '';
+                message.textContent = 'Saved securely. Refreshing...';
+                location.reload();
+            } catch (error) {
+                message.textContent = error.message;
+            }
+        }
+
+        async function deleteProjectEnv(name) {
+            if (!confirm('Delete environment variable ' + name + '?')) return;
+            const message = document.getElementById('envMessage');
+            message.textContent = 'Deleting...';
+            try {
+                const response = await fetch('/server/{{ server_name }}/env/' + encodeURIComponent(name) + '/delete', {method: 'POST'});
+                const result = await response.json();
+                if (!response.ok || !result.success) throw new Error(result.error || 'Could not delete variable.');
+                location.reload();
+            } catch (error) {
+                message.textContent = error.message;
+            }
+        }
+
         // Matrix Background
         const canvas = document.getElementById('matrix');
         const ctx = canvas.getContext('2d');
@@ -281,19 +456,103 @@
         }
 
         // Server Actions
+        async function runServerAction(action, button) {
+            const oldText = button ? button.textContent : '';
+            if (button) {
+                button.disabled = true;
+                button.innerHTML = '<span class="bodi-spinner"></span>PLEASE WAIT...';
+            }
+            try {
+                const response = await fetch('/server/{{ server_name }}/' + action, { method: 'POST' });
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok || result.success === false) {
+                    alert(result.error || 'Could not ' + action + ' the server.');
+                    if (button) { button.disabled = false; button.textContent = oldText; }
+                    return false;
+                }
+                return true;
+            } catch (error) {
+                alert('Connection error. Please try again.');
+                if (button) { button.disabled = false; button.textContent = oldText; }
+                return false;
+            }
+        }
+
         async function startServer() {
-            await fetch('/server/{{ server_name }}/start', { method: 'POST' });
-            location.reload();
+            const button = document.querySelector('.btn-start');
+            if (await runServerAction('start', button)) location.reload();
         }
 
         async function stopServer() {
-            await fetch('/server/{{ server_name }}/stop', { method: 'POST' });
-            location.reload();
+            const button = document.querySelector('.btn-stop');
+            if (await runServerAction('stop', button)) location.reload();
         }
 
         async function restartServer() {
-            await stopServer();
-            setTimeout(startServer, 1000);
+            const button = document.querySelector('.btn-restart');
+            if (button) { button.disabled = true; button.innerHTML = '<span class="bodi-spinner"></span>RESTARTING...'; }
+            const stopped = await runServerAction('stop', null);
+            if (!stopped) {
+                if (button) { button.disabled = false; button.textContent = '↻ RESTART'; }
+                return;
+            }
+            await new Promise(resolve => setTimeout(resolve, 700));
+            if (await runServerAction('start', null)) {
+                location.reload();
+            } else if (button) {
+                button.disabled = false;
+                button.textContent = '↻ RESTART';
+            }
+        }
+
+        function uploadServerFiles(event) {
+            event.preventDefault();
+            const form = document.getElementById('serverUploadForm');
+            const input = document.getElementById('fileInput');
+            const file = input.files && input.files[0];
+            if (!file) { alert('Choose a file first.'); return false; }
+
+            const button = document.getElementById('uploadButton');
+            const wrap = document.getElementById('uploadProgressWrap');
+            const bar = document.getElementById('uploadProgressBar');
+            const label = document.getElementById('uploadProgressText');
+            const xhr = new XMLHttpRequest();
+            button.disabled = true;
+            button.innerHTML = '<span class="bodi-spinner"></span>UPLOADING...';
+            wrap.style.display = 'block';
+            label.textContent = 'Uploading ' + file.name + ' — 0%';
+            xhr.open('POST', form.action);
+            xhr.upload.onprogress = event => {
+                if (event.lengthComputable) {
+                    const percent = Math.round(event.loaded / event.total * 100);
+                    bar.style.width = percent + '%';
+                    label.textContent = 'Uploading ' + file.name + ' — ' + percent + '%';
+                } else {
+                    label.textContent = 'Uploading ' + file.name + '...';
+                }
+            };
+            xhr.onload = () => {
+                let result = {};
+                try { result = JSON.parse(xhr.responseText); } catch (e) {}
+                if (xhr.status >= 200 && xhr.status < 300 && result.success) {
+                    bar.style.width = '100%';
+                    label.textContent = 'Upload complete. Refreshing...';
+                    location.reload();
+                } else {
+                    label.textContent = result.error || 'Upload failed.';
+                    button.disabled = false;
+                    button.textContent = 'UPLOAD NOW';
+                    input.value = '';
+                }
+            };
+            xhr.onerror = () => {
+                label.textContent = 'Network error during upload.';
+                button.disabled = false;
+                button.textContent = 'UPLOAD NOW';
+                input.value = '';
+            };
+            xhr.send(new FormData(form));
+            return false;
         }
 
         // Logs Operations
@@ -304,7 +563,8 @@
                 const box = document.getElementById('logsBody');
                 box.textContent = data.logs || 'No logs found.';
                 box.scrollTop = box.scrollHeight;
-            } catch(e) {}
+                return data.logs || '';
+            } catch(e) { return ''; }
         }
         setInterval(fetchLogs, 3000);
         fetchLogs();
@@ -357,8 +617,13 @@
             const pkg = (pkgName || input.value).trim();
             const msg = document.getElementById('pkgMsg');
             if (!pkg) { msg.textContent = 'Enter a package name!'; return; }
+            const installButton = chip || document.querySelector('#pkgInput + button');
             if (chip) chip.classList.add('busy');
-            msg.textContent = 'Installing ' + pkg + ' ...';
+            if (installButton) {
+                installButton.disabled = true;
+                if (!chip) installButton.innerHTML = '<span class="bodi-spinner"></span>INSTALLING...';
+            }
+            msg.innerHTML = '<span class="bodi-spinner"></span>Installing ' + pkg + ' ...';
             try {
                 const res = await fetch('/server/{{ server_name }}/packages/install', {
                     method: 'POST',
@@ -366,15 +631,38 @@
                     body: JSON.stringify({ name: pkg })
                 });
                 const d = await res.json();
-                msg.textContent = d.success ? '✔ ' + d.message : '✕ ' + (d.error || 'Failed');
-                if (d.success) {
-                    if (chip) chip.classList.add('done');
+                if (!res.ok || !d.success) {
+                    msg.textContent = '✕ ' + (d.error || 'Failed');
+                } else {
+                    msg.innerHTML = '<span class="bodi-spinner"></span>' + d.message;
                     if (!pkgName) input.value = '';
+                    const startedAt = Date.now();
+                    let finished = false;
+                    while (Date.now() - startedAt < 240000) {
+                        await new Promise(resolve => setTimeout(resolve, 2000));
+                        const logs = await fetchLogs();
+                        if (logs.includes('[PACKAGE] DONE: ' + pkg) || logs.includes('[PACKAGE] DONE: ' + pkg + '==')) {
+                            msg.textContent = '✔ ' + pkg + ' installed successfully.';
+                            finished = true;
+                            break;
+                        }
+                        if (logs.includes('[PACKAGE] FAILED: ' + pkg) || logs.includes('[PACKAGE] FAILED: ' + pkg + '==') || logs.includes('[PACKAGE] ERROR: ' + pkg)) {
+                            msg.textContent = '✕ Installation failed. Check LOGS.';
+                            finished = true;
+                            break;
+                        }
+                    }
+                    if (!finished) msg.textContent = 'Installation is still running. Check LOGS.';
+                    if (chip && finished && !msg.textContent.startsWith('✕')) chip.classList.add('done');
                 }
             } catch (e) {
                 msg.textContent = '✕ Network error';
             }
             if (chip) chip.classList.remove('busy');
+            if (installButton) {
+                installButton.disabled = false;
+                if (!chip) installButton.textContent = 'INSTALL';
+            }
             setTimeout(fetchLogs, 800);
         }
 
@@ -409,6 +697,140 @@
                 alert('Error deleting file.');
             }
         }
+
+        // Workspace: file browser, editor, history, backups and resource monitor.
+        const WS_BASE = '/server/{{ server_name }}/workspace/';
+        let wsCurrentPath = '';
+        let wsUndo = [], wsRedo = [], wsLastValue = '';
+        let wsSaveTimer = null, wsDirty = false;
+
+        async function wsRequest(endpoint, options={}) {
+            const response=await fetch(WS_BASE+endpoint,options);
+            const data=await response.json().catch(()=>({}));
+            if(!response.ok || data.success===false) throw new Error(data.error||'Request failed');
+            return data;
+        }
+        function wsJson(data) { return {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}; }
+        function wsEscape(s) { return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+        async function loadWorkspaceTree(path='') {
+            const tree=document.getElementById('workspaceTree');
+            tree.textContent='Loading...';
+            try {
+                const d=await wsRequest('tree?path='+encodeURIComponent(path));
+                wsCurrentPath=path;
+                document.getElementById('workspaceCrumb').textContent='/'+path;
+                tree.innerHTML='';
+                if(path) {
+                    const up=path.split('/').slice(0,-1).join('/');
+                    const b=document.createElement('button'); b.className='btn btn-start';b.textContent='↰ ..';b.style.marginBottom='6px';b.onclick=()=>loadWorkspaceTree(up);tree.appendChild(b);
+                }
+                d.items.forEach(item=>{
+                    const row=document.createElement('div');row.style.cssText='display:flex;gap:5px;align-items:center;padding:7px 5px;border-bottom:1px solid #ffffff12;min-width:0';
+                    const open=document.createElement('button');open.textContent=(item.type==='dir'?'📁 ':'📄 ')+item.name;open.style.cssText='flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;background:none;border:0;color:#eee;font:10px monospace;cursor:pointer';
+                    open.onclick=()=>item.type==='dir'?loadWorkspaceTree(item.path):openWorkspaceFile(item.path);
+                    row.appendChild(open);
+                    const del=document.createElement('button');del.textContent='×';del.title='Delete';del.style.cssText='color:#ff7a86;background:none;border:0;padding:3px 8px;cursor:pointer';del.onclick=()=>deleteWorkspaceItem(item.path);
+                    row.appendChild(del);tree.appendChild(row);
+                });
+                if(!d.items.length) tree.textContent='This folder is empty.';
+            } catch(e){tree.textContent=e.message;}
+        }
+        async function openWorkspaceFile(path) {
+            try {
+                const d=await wsRequest('read',wsJson({path}));
+                wsCurrentPath=path;wsUndo=[];wsRedo=[];wsDirty=false;
+                const editor=document.getElementById('codeEditor');editor.value=d.content;wsLastValue=d.content;
+                document.getElementById('editorCurrentPath').textContent=path;
+                document.getElementById('editorStatus').textContent='Loaded · UTF-8 text';
+                document.getElementById('historyList').textContent='';
+            } catch(e){alert(e.message);}
+        }
+        function editorChanged() {
+            const value=document.getElementById('codeEditor').value;
+            if(value===wsLastValue)return;
+            wsUndo.push(wsLastValue);if(wsUndo.length>100)wsUndo.shift();
+            wsRedo=[];wsLastValue=value;wsDirty=true;
+            document.getElementById('editorStatus').textContent='Unsaved changes';
+            if(document.getElementById('autoSaveToggle').checked) {
+                clearTimeout(wsSaveTimer);wsSaveTimer=setTimeout(()=>saveEditor(false),900);
+            }
+        }
+        function editorUndo(){
+            if(!wsUndo.length)return;
+            const editor=document.getElementById('codeEditor');wsRedo.push(editor.value);editor.value=wsUndo.pop();wsLastValue=editor.value;wsDirty=true;
+            document.getElementById('editorStatus').textContent='Undo · unsaved';
+        }
+        function editorRedo(){
+            if(!wsRedo.length)return;
+            const editor=document.getElementById('codeEditor');wsUndo.push(editor.value);editor.value=wsRedo.pop();wsLastValue=editor.value;wsDirty=true;
+            document.getElementById('editorStatus').textContent='Redo · unsaved';
+        }
+        document.getElementById('codeEditor').addEventListener('input',editorChanged);
+        async function saveEditor(manual=false) {
+            if(!wsCurrentPath || !document.getElementById('editorCurrentPath').textContent || !wsDirty) {
+                if(manual) document.getElementById('editorStatus').textContent='Nothing to save';
+                return;
+            }
+            const status=document.getElementById('editorStatus');
+            try {
+                await wsRequest('write',wsJson({path:wsCurrentPath,content:document.getElementById('codeEditor').value}));
+                wsDirty=false;status.textContent='Saved successfully · '+new Date().toLocaleTimeString();
+            } catch(e){status.textContent='Save failed: '+e.message;}
+        }
+        async function workspaceNew(type) {
+            const name=prompt(type==='dir'?'Folder name (relative path allowed):':'File name (relative path allowed):');
+            if(!name)return;
+            const path=(wsCurrentPath?wsCurrentPath+'/':'')+name.trim();
+            try{await wsRequest('create',wsJson({path,type}));await loadWorkspaceTree(wsCurrentPath);}
+            catch(e){alert(e.message);}
+        }
+        async function deleteWorkspaceItem(path) {
+            if(!confirm('Delete '+path+'?'))return;
+            try{await wsRequest('delete',wsJson({path}));if(wsCurrentPath===path)wsCurrentPath='';await loadWorkspaceTree(wsCurrentPath);}
+            catch(e){alert(e.message);}
+        }
+        async function workspaceSearchFiles() {
+            const out=document.getElementById('workspaceSearchResults');out.textContent='Searching...';
+            try {
+                const d=await wsRequest('search',wsJson({query:document.getElementById('workspaceSearch').value}));
+                out.innerHTML=d.results.length?d.results.map(x=>`<div style="padding:5px;border-bottom:1px solid #ffffff18"><button style="color:var(--ac);background:none;border:0;cursor:pointer" onclick="openWorkspaceFile('${wsEscape(x.path).replace(/'/g,"\\'")}')">${wsEscape(x.path)}:${x.line}</button><div style="color:#aaa;white-space:pre-wrap">${wsEscape(x.text)}</div></div>`).join(''):'No matches found.';
+            } catch(e){out.textContent=e.message;}
+        }
+        async function showFileHistory() {
+            if(!wsCurrentPath)return;
+            const box=document.getElementById('historyList');box.textContent='Loading history...';
+            try {
+                const d=await wsRequest('history?path='+encodeURIComponent(wsCurrentPath));
+                box.innerHTML=d.items.length?'<b>Previous versions:</b>'+d.items.map(x=>`<div style="display:flex;justify-content:space-between;gap:6px;padding:5px 0"><span>${wsEscape(x.created)}</span><button class="btn btn-start" onclick="restoreFileVersion('${x.id}')">RESTORE</button></div>`).join(''):'No saved versions yet. Versions are created when a file is changed or deleted.';
+            } catch(e){box.textContent=e.message;}
+        }
+        async function restoreFileVersion(id) {
+            if(!confirm('Restore this version? Current content will also be saved to history.'))return;
+            try{await wsRequest('history/restore',wsJson({id}));await openWorkspaceFile(wsCurrentPath);showFileHistory();}
+            catch(e){alert(e.message);}
+        }
+        async function restoreWorkspaceBackup(event) {
+            event.preventDefault();
+            const file=document.getElementById('workspaceBackupFile').files[0];if(!file)return;
+            if(!confirm('Restore this ZIP into the project? Existing files with matching names will be overwritten.'))return;
+            const form=new FormData();form.append('backup',file);
+            const status=document.getElementById('backupStatus');status.textContent='Restoring...';
+            try{const d=await wsRequest('restore',{method:'POST',body:form});status.textContent=d.message;await loadWorkspaceTree('');}
+            catch(e){status.textContent=e.message;}
+        }
+        async function refreshWorkspaceResources() {
+            const box=document.getElementById('workspaceResources');
+            try {
+                const d=await wsRequest('resources');
+                const mb=n=>(n/1048576).toFixed(1)+' MB';
+                box.innerHTML=`Process: ${d.running?'RUNNING':'STOPPED'}<br>Process CPU: ${d.cpu_percent.toFixed(1)}%<br>Process RAM: ${mb(d.memory_bytes)}<br>Threads: ${d.threads}<br>Host RAM: ${d.host_ram_percent.toFixed(1)}%<br>Disk used: ${d.disk_percent.toFixed(1)}%`;
+            } catch(e){box.textContent=e.message;}
+        }
+        loadWorkspaceTree('');
+        refreshWorkspaceResources();
+        setInterval(refreshWorkspaceResources,5000);
+
     </script>
 </body>
 </html>

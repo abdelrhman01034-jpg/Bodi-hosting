@@ -360,6 +360,10 @@
         .side-nav{transition:transform .45s cubic-bezier(.22,.8,.26,1)}
         .nav-shade{transition:opacity .4s ease,visibility .4s}
         @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+    
+        .bodi-spinner{display:inline-block;width:12px;height:12px;border:2px solid currentColor;border-left-color:transparent;border-radius:50%;vertical-align:-2px;margin-inline-end:6px;animation:bodiSpin .7s linear infinite}
+        @keyframes bodiSpin{to{transform:rotate(360deg)}}
+    
     </style>
 </head>
 <body>
@@ -402,20 +406,17 @@
                 <div class="server-sub">⚡ {{ cfg.runtime }} • {{ cfg.main_file or 'main.py' }}</div>
                 <div class="actions">
                     {% if cfg.status == 'running' %}
-                    <form action="/server/{{ name }}/stop" method="POST" style="display:inline">
-                        <button class="action-btn" style="color:#ef4444; border-color: rgba(239, 68, 68, 0.3);" title="Stop">Stop ■</button>
-                    </form>
+                    <button type="button" class="action-btn" style="color:#ef4444; border-color: rgba(239, 68, 68, 0.3);" title="Stop" onclick="serverAction('/server/{{ name }}/stop', this, 'Stop ■')">Stop ■</button>
                     {% else %}
-                    <form action="/server/{{ name }}/start" method="POST" style="display:inline">
-                        <button class="action-btn" style="color:var(--ac); border-color: var(--ac-dim);" title="Start">Start ▶</button>
-                    </form>
+                    <button type="button" class="action-btn" style="color:var(--ac); border-color: var(--ac-dim);" title="Start" onclick="serverAction('/server/{{ name }}/start', this, 'Start ▶')">Start ▶</button>
                     {% endif %}
                     
                     <a href="/server/{{ name }}" class="action-btn" title="View Console">Console ⚙️</a>
                     
-                    <form action="/server/{{ name }}/upload" method="POST" enctype="multipart/form-data" style="display:inline">
-                        <input type="file" id="upload-{{ name }}" name="file" accept=".zip,.py,.js,.ts,.html,.css,.json,.txt,.md,.sh" style="display:none" onchange="this.form.submit()">
+                    <form class="project-upload-form" action="/server/{{ name }}/upload" method="POST" enctype="multipart/form-data" style="display:inline">
+                        <input type="file" id="upload-{{ name }}" name="file" accept=".zip,.py,.js,.ts,.html,.css,.json,.txt,.md,.sh" style="display:none" onchange="uploadProjectFile(this.form, this)">
                         <button type="button" class="action-btn" title="Upload Files" onclick="document.getElementById('upload-{{ name }}').click()">Upload 📁</button>
+                        <span class="upload-status" aria-live="polite" style="display:block;font-size:11px;color:var(--ac);margin-top:6px"></span>
                     </form>
 
                     <form action="/server/delete/{{ name }}" method="POST" style="display:inline" onsubmit="return confirm('Delete {{ name }}?')">
@@ -441,9 +442,16 @@
                     <label class="form-label">RUNTIME</label>
                     <select class="form-input" name="runtime">
                         <option value="python">Python</option>
-                        <option value="node">Node.js</option>
-                        <option value="static">Static</option>
+                        <option value="node">Node.js / TypeScript</option>
+                        <option value="php">PHP / Laravel</option>
+                        <option value="ruby">Ruby</option>
+                        <option value="go">Go</option>
+                        <option value="java">Java</option>
+                        <option value="rust">Rust</option>
+                        <option value="dotnet">.NET / C#</option>
+                        <option value="static">HTML / CSS / JavaScript (Static)</option>
                     </select>
+                    <small style="display:block;color:#9ca3af;font-size:10px;line-height:1.6;margin-top:7px">The selected runtime must be installed on the hosting server. Use Settings → Custom Command for framework-specific start commands.</small>
                 </div>
                 <div class="modal-actions">
                     <button type="button" class="modal-btn modal-cancel" onclick="document.getElementById('createModal').classList.remove('show')">CANCEL</button>
@@ -487,6 +495,68 @@
             }
         }
         setInterval(drawMatrix, 40);
+
+        async function serverAction(url, button, idleText) {
+            if (button.disabled) return;
+            button.disabled = true;
+            button.innerHTML = '<span class="bodi-spinner"></span>Please wait...';
+            try {
+                const response = await fetch(url, { method: 'POST' });
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok || result.success === false) {
+                    alert(result.error || 'The action could not be completed.');
+                    button.disabled = false;
+                    button.textContent = idleText;
+                    return;
+                }
+                location.reload();
+            } catch (error) {
+                alert('Connection error. Please try again.');
+                button.disabled = false;
+                button.textContent = idleText;
+            }
+        }
+
+        function uploadProjectFile(form, input) {
+            const file = input.files && input.files[0];
+            if (!file) return;
+            const status = form.querySelector('.upload-status');
+            const button = form.querySelector('button');
+            const data = new FormData(form);
+            const xhr = new XMLHttpRequest();
+            button.disabled = true;
+            button.innerHTML = '<span class="bodi-spinner"></span>Uploading...';
+            status.textContent = '0%';
+            xhr.open('POST', form.action);
+            xhr.upload.onprogress = event => {
+                if (event.lengthComputable) {
+                    const percent = Math.round(event.loaded / event.total * 100);
+                    status.textContent = 'Uploading ' + percent + '%';
+                } else {
+                    status.textContent = 'Uploading...';
+                }
+            };
+            xhr.onload = () => {
+                let result = {};
+                try { result = JSON.parse(xhr.responseText); } catch (e) {}
+                if (xhr.status >= 200 && xhr.status < 300 && result.success) {
+                    status.textContent = 'Upload complete. Refreshing...';
+                    location.reload();
+                } else {
+                    status.textContent = result.error || 'Upload failed.';
+                    button.disabled = false;
+                    button.textContent = 'Upload 📁';
+                    input.value = '';
+                }
+            };
+            xhr.onerror = () => {
+                status.textContent = 'Network error during upload.';
+                button.disabled = false;
+                button.textContent = 'Upload 📁';
+                input.value = '';
+            };
+            xhr.send(data);
+        }
 
         function toggleNav(){document.getElementById('sideNav').classList.toggle('open');document.getElementById('navShade').classList.toggle('open');}
         document.addEventListener('keydown',e=>{if(e.key==='Escape'){document.getElementById('sideNav').classList.remove('open');document.getElementById('navShade').classList.remove('open')}});

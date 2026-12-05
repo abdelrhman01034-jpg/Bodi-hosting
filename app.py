@@ -5,6 +5,7 @@ import subprocess
 import shutil
 import zipfile
 import hashlib
+import base64
 import psutil
 import threading
 import time
@@ -12,16 +13,33 @@ import urllib.request
 import sys
 import shlex
 import re
+import uuid
 from pathlib import Path
 from functools import wraps
 from datetime import datetime, timedelta, timezone
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from flask import Flask, render_template, request, redirect, url_for, session, jsonify
+from cryptography.fernet import Fernet, InvalidToken
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY") or os.urandom(32).hex()
+PLATFORM_SECRET_KEY = os.environ.get("SECRET_KEY", "")
+app.secret_key = PLATFORM_SECRET_KEY or os.urandom(32).hex()
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
+
+# Secure session cookies
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=bool(
+        os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RENDER")
+    ),
+)
+
+
+@app.errorhandler(413)
+def request_too_large(_error):
+    return jsonify({"success": False, "error": "حجم الملف أكبر من الحد المسموح (100 ميجابايت)."}), 413
 
 BASE_DIR = Path(__file__).parent
 DATA_FILE = BASE_DIR / "data.json"
@@ -33,13 +51,12 @@ ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 SITE_NAME = "Bodi Hosting"
 
 RUNNING_PROCESSES = {}
+_DATA_LOCK = threading.RLock()
+_PROJECT_INSTALL_LOCKS = {}
+_PROJECT_INSTALL_LOCKS_GUARD = threading.Lock()
 
-def load_data():
-    if DATA_FILE.exists():
-        try:
-            return json.loads(DATA_FILE.read_text())
-        except Exception:
-            pass
+
+def _empty_data():
     return {
         "servers": {},
         "users": {},
@@ -52,8 +69,101 @@ def load_data():
         }
     }
 
+
+def load_data():
+    """Load persisted state without silently replacing a damaged database."""
+    with _DATA_LOCK:
+        if not DATA_FILE.exists():
+            return _empty_data()
+        try:
+            data = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise RuntimeError(
+                f"تعذر قراءة ملف البيانات {DATA_FILE.name}. تم إيقاف التحميل لحماية حسابات ومشاريع المستخدمين؛ "
+                "لا تحذف الملف أو تستبدله بقاعدة فارغة. استعد نسخة احتياطية سليمة أولًا."
+            ) from exc
+        if not isinstance(data, dict):
+            raise RuntimeError("ملف البيانات غير صالح: الجذر يجب أن يكون كائن JSON.")
+        for key in ("servers", "users", "settings"):
+            if key not in data:
+                data[key] = {} if key != "settings" else _empty_data()["settings"]
+            if not isinstance(data[key], dict):
+                raise RuntimeError(f"ملف البيانات غير صالح: الحقل {key} يجب أن يكون كائنًا.")
+        return data
+
+
 def save_data(data):
-    DATA_FILE.write_text(json.dumps(data, indent=2, default=str))
+    """Atomically replace data.json so a partial write cannot corrupt it."""
+    if not isinstance(data, dict):
+        raise TypeError("data must be a dictionary")
+    payload = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+    temp_path = DATA_FILE.with_name(f".{DATA_FILE.name}.{uuid.uuid4().hex}.tmp")
+    with _DATA_LOCK:
+        try:
+            DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with open(temp_path, "w", encoding="utf-8") as temp_file:
+                os.chmod(temp_path, 0o600)
+                temp_file.write(payload)
+                temp_file.flush()
+                os.fsync(temp_file.fileno())
+            os.replace(temp_path, DATA_FILE)
+            try:
+                dir_fd = os.open(str(DATA_FILE.parent), os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                # Directory fsync is not supported on every filesystem.
+                pass
+        finally:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+ENV_RESERVED_NAMES = {
+    "PORT", "PATH", "PYTHONPATH", "SECRET_KEY", "LD_PRELOAD",
+    "LD_LIBRARY_PATH", "HOME", "TMP", "TEMP", "TMPDIR", "SYSTEMROOT",
+}
+SUPPORTED_RUNTIMES = {"python", "node", "php", "ruby", "go", "java", "rust", "dotnet", "static"}
+
+# Only non-secret operating-system variables are inherited by customer processes.
+# Railway/API credentials and Bodi's own secrets must never be copied into project processes.
+PROJECT_PROCESS_INHERITED_ENV = {
+    "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "TZ",
+}
+
+
+def _project_env_cipher():
+    """Build a stable Fernet cipher from the platform SECRET_KEY."""
+    if not PLATFORM_SECRET_KEY:
+        raise RuntimeError("يجب ضبط SECRET_KEY ثابت في إعدادات Railway قبل حفظ متغيرات المشروع.")
+    derived = hashlib.sha256(PLATFORM_SECRET_KEY.encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(derived))
+
+
+def decrypt_project_env(cfg):
+    encrypted = cfg.get("env_vars_encrypted")
+    if not encrypted:
+        return {}
+    try:
+        raw = _project_env_cipher().decrypt(encrypted.encode("ascii"))
+        values = json.loads(raw.decode("utf-8"))
+        if not isinstance(values, dict):
+            raise ValueError("Invalid environment data")
+        return {str(key): str(value) for key, value in values.items()}
+    except InvalidToken as exc:
+        raise RuntimeError("تعذر فك تشفير إعدادات المشروع. تأكد أنك تستخدم نفس SECRET_KEY الذي حُفظت به.") from exc
+
+
+def encrypt_project_env(cfg, values):
+    cipher = _project_env_cipher()
+    payload = json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    cfg["env_vars_encrypted"] = cipher.encrypt(payload).decode("ascii")
+
 
 def hash_password(password):
     return generate_password_hash(password, method="pbkdf2:sha256", salt_length=16)
@@ -163,61 +273,266 @@ def kill_process(pid):
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         pass
 
-def auto_detect_main_file(extract_dir):
-    candidates = ["main.py", "bot.py", "app.py", "index.js", "bot.js", "app.js", "index.ts", "server.js"]
-    for f in candidates:
-        if (extract_dir / f).exists():
-            return f
-    for p in extract_dir.iterdir():
-        if p.is_file() and p.suffix in [".py", ".js", ".ts", ".php", ".go", ".sh"]:
-            return p.name
-    return "main.py"
+def auto_detect_main_file(extract_dir, runtime="python"):
+    root = Path(extract_dir)
+    ignored = {".git", "__pycache__", "node_modules", ".venv", "venv", ".bodi-home", ".bodi-tmp"}
+    candidates = {
+        "python": ["main.py", "app.py", "bot.py", "wsgi.py", "manage.py"],
+        "node": ["package.json", "index.js", "server.js", "app.js", "main.js", "index.ts"],
+        "php": ["artisan", "index.php"],
+        "ruby": ["config.ru", "app.rb", "main.rb"],
+        "go": ["go.mod", "main.go"],
+        "java": ["pom.xml", "build.gradle", "build.gradle.kts", "Main.java", "main.java"],
+        "rust": ["Cargo.toml", "src/main.rs", "main.rs"],
+        "dotnet": [],
+        "static": ["index.html"],
+    }.get(runtime, ["main.py"])
+
+    def visible_files():
+        return (item for item in root.rglob("*")
+                if item.is_file()
+                and not any(part in ignored for part in item.relative_to(root).parts[:-1]))
+
+    files = list(visible_files())
+    for candidate in candidates:
+        matches = sorted(
+            (item for item in files if item.name.lower() == candidate.lower()),
+            key=lambda item: (len(item.relative_to(root).parts), str(item).lower())
+        )
+        if matches:
+            return matches[0].relative_to(root).as_posix()
+
+    if runtime == "dotnet":
+        matches = sorted((item for item in files if item.suffix.lower() in {".csproj", ".sln"}),
+                         key=lambda item: (len(item.relative_to(root).parts), str(item).lower()))
+        if matches:
+            return matches[0].relative_to(root).as_posix()
+
+    extensions = {
+        "python": {".py"}, "node": {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"},
+        "php": {".php"}, "ruby": {".rb"}, "go": {".go"},
+        "java": {".java", ".jar"}, "rust": {".rs"}, "dotnet": {".cs"},
+        "static": {".html"},
+    }.get(runtime, {".py"})
+    matches = sorted((item for item in files if item.suffix.lower() in extensions),
+                     key=lambda item: (len(item.relative_to(root).parts), str(item).lower()))
+    return matches[0].relative_to(root).as_posix() if matches else ""
+
+
+def project_python_executable(extract_dir, create=False):
+    """Resolve a project-local Python interpreter; never install customer packages globally."""
+    extract_dir = Path(extract_dir)
+    venv_dir = extract_dir / ".venv"
+    if os.name == "nt":
+        executable = venv_dir / "Scripts" / "python.exe"
+    else:
+        executable = venv_dir / "bin" / "python"
+    if executable.is_file():
+        return str(executable)
+    if not create:
+        return sys.executable
+    result = subprocess.run([sys.executable, "-m", "venv", str(venv_dir)],
+                            cwd=str(extract_dir), env=safe_project_base_env(extract_dir),
+                            capture_output=True, text=True, timeout=300)
+    if result.returncode != 0 or not executable.is_file():
+        detail = "\n".join(x for x in (result.stdout, result.stderr) if x)[-4000:]
+        raise RuntimeError(f"Could not create this project's Python environment: {detail or 'venv creation failed'}")
+    # Some minimal Python distributions create a venv without pip. Repair it explicitly.
+    pip_check = subprocess.run([str(executable), "-m", "pip", "--version"],
+                               capture_output=True, text=True, timeout=60)
+    if pip_check.returncode != 0:
+        ensure = subprocess.run([str(executable), "-m", "ensurepip", "--upgrade"],
+                                capture_output=True, text=True, timeout=180)
+        pip_check = subprocess.run([str(executable), "-m", "pip", "--version"],
+                                   capture_output=True, text=True, timeout=60)
+        if pip_check.returncode != 0:
+            detail = "\n".join(x for x in (ensure.stdout, ensure.stderr, pip_check.stderr) if x)[-4000:]
+            raise RuntimeError(f"Project venv was created but pip is unavailable: {detail}")
+    return str(executable)
+
+
+def safe_project_base_env(extract_dir):
+    """Return a minimal OS environment without Bodi/Railway service secrets."""
+    extract_dir = Path(extract_dir)
+    env = {key: value for key, value in os.environ.items()
+           if key in PROJECT_PROCESS_INHERITED_ENV}
+    env.setdefault("PATH", os.defpath)
+    project_home = extract_dir / ".bodi-home"
+    project_tmp = extract_dir / ".bodi-tmp"
+    project_home.mkdir(parents=True, exist_ok=True)
+    project_tmp.mkdir(parents=True, exist_ok=True)
+    env["HOME"] = str(project_home)
+    env["TMPDIR"] = str(project_tmp)
+    env["TMP"] = str(project_tmp)
+    env["TEMP"] = str(project_tmp)
+    env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+    return env
+
+
+def _project_install_lock(extract_dir):
+    key = str(Path(extract_dir).resolve())
+    with _PROJECT_INSTALL_LOCKS_GUARD:
+        return _PROJECT_INSTALL_LOCKS.setdefault(key, threading.RLock())
+
+
+def _manifest_hash(manifests):
+    digest = hashlib.sha256()
+    for manifest in manifests:
+        digest.update(manifest.name.encode("utf-8"))
+        digest.update(manifest.read_bytes())
+    return digest.hexdigest()
+
+
+def _find_manifest(extract_dir, filename):
+    root = Path(extract_dir)
+    direct = root / filename
+    if direct.is_file():
+        return direct
+    ignored = {".git", ".venv", "venv", "node_modules", "__pycache__", ".bodi-home", ".bodi-tmp"}
+    matches = [p for p in root.rglob(filename)
+               if p.is_file() and not any(part in ignored for part in p.parts)]
+    return sorted(matches, key=lambda p: (len(p.relative_to(root).parts), str(p).lower()))[0] if matches else None
+
 
 def prepare_environment_and_deps(extract_dir, log_path, runtime="python"):
-    env = os.environ.copy()
+    """Prepare one project's dependencies exactly once at a time; never launch after a failed install."""
+    extract_dir = Path(extract_dir).resolve()
+    log_path = Path(log_path)
+    env = safe_project_base_env(extract_dir)
     subfolders = [str(extract_dir)]
     for item in extract_dir.iterdir():
         if item.is_dir() and not item.name.startswith((".", "__pycache__", "node_modules")):
             subfolders.append(str(item))
-    
-    existing_pythonpath = env.get("PYTHONPATH", "")
-    new_pythonpath = os.pathsep.join(subfolders)
-    env["PYTHONPATH"] = f"{new_pythonpath}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else new_pythonpath
+    env["PYTHONPATH"] = os.pathsep.join(subfolders)
 
-    try:
-        if runtime == "node":
-            pkg_json = extract_dir / "package.json"
-            node_modules = extract_dir / "node_modules"
-            if pkg_json.exists() and not node_modules.exists():
-                with open(log_path, "a") as lf:
-                    lf.write(f"\n[SYSTEM] Installing Node.js dependencies via npm install...\n")
-                subprocess.run(["npm", "install"], cwd=str(extract_dir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:
-            req_file = extract_dir / "requirements.txt"
-            if req_file.exists():
-                with open(log_path, "a") as lf:
-                    lf.write(f"\n[SYSTEM] Installing Python dependencies via pip install...\n")
-                subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=str(extract_dir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception as e:
-        with open(log_path, "a") as lf:
-            lf.write(f"\n[SYSTEM WARNING] Dependency auto-install error: {e}\n")
+    with _project_install_lock(extract_dir):
+        manifest_name = {
+            "python": "requirements.txt", "node": "package.json", "php": "composer.json",
+            "ruby": "Gemfile", "go": "go.mod", "rust": "Cargo.toml"
+        }.get(runtime)
+        manifest = _find_manifest(extract_dir, manifest_name) if manifest_name else None
+        commands = []
+        if runtime == "python" and manifest:
+            python_exe = project_python_executable(extract_dir, create=True)
+            commands.append(([python_exe, "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "-r", str(manifest)], manifest.parent))
+        elif runtime == "node" and manifest:
+            commands.append((["npm", "install", "--no-audit", "--no-fund"], manifest.parent))
+        elif runtime == "php" and manifest:
+            commands.append((["composer", "install", "--no-interaction", "--prefer-dist"], manifest.parent))
+        elif runtime == "ruby" and manifest:
+            commands.append((["bundle", "install"], manifest.parent))
+        elif runtime == "go" and manifest:
+            commands.append((["go", "mod", "download"], manifest.parent))
+        elif runtime == "java":
+            if (extract_dir / "mvnw").is_file():
+                commands.append((["sh", "mvnw", "-DskipTests", "package"], extract_dir))
+            elif (extract_dir / "pom.xml").is_file():
+                commands.append((["mvn", "-DskipTests", "package"], extract_dir))
+            elif (extract_dir / "gradlew").is_file():
+                commands.append((["sh", "gradlew", "build", "-x", "test"], extract_dir))
+            elif (extract_dir / "build.gradle").is_file():
+                commands.append((["gradle", "build", "-x", "test"], extract_dir))
+        elif runtime == "rust" and manifest:
+            commands.append((["cargo", "build", "--release"], manifest.parent))
+        elif runtime == "dotnet":
+            projects = sorted(extract_dir.glob("*.csproj"))
+            if projects:
+                commands.append((["dotnet", "restore", str(projects[0])], extract_dir))
 
+        if not commands:
+            return env
+
+        state_file = extract_dir / ".bodi-deps-state.json"
+        try:
+            current_hash = _manifest_hash([manifest]) if manifest else ""
+            previous = json.loads(state_file.read_text(encoding="utf-8")) if state_file.is_file() else {}
+        except (OSError, ValueError, TypeError):
+            previous = {}
+            current_hash = ""
+        # Python venv removal invalidates the success marker even if requirements are unchanged.
+        venv_ready = runtime != "python" or (extract_dir / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")).is_file()
+        if current_hash and previous.get("runtime") == runtime and previous.get("manifest_hash") == current_hash and venv_ready:
+            return env
+
+        for command, cwd in commands:
+            binary = command[0]
+            available = Path(binary).is_file() if os.path.isabs(binary) else bool(shutil.which(binary))
+            if not available:
+                message = f"Required tool '{binary}' is not installed for runtime '{runtime}'."
+                with open(log_path, "a", encoding="utf-8") as lf:
+                    lf.write(f"\n[SYSTEM ERROR] {message}\n")
+                raise RuntimeError(message)
+            with open(log_path, "a", encoding="utf-8") as lf:
+                lf.write(f"\n[SYSTEM] Preparing {runtime} dependencies in {cwd}...\n")
+                lf.flush()
+                try:
+                    result = subprocess.run(command, cwd=str(cwd), env=env, stdout=lf,
+                                            stderr=subprocess.STDOUT, text=True, timeout=900)
+                except subprocess.TimeoutExpired as exc:
+                    lf.write(f"\n[SYSTEM ERROR] Dependency installation timed out after 900 seconds: {exc}\n")
+                    raise RuntimeError("Dependency installation timed out after 15 minutes. Check the project logs.") from exc
+                if result.returncode != 0:
+                    lf.write(f"\n[SYSTEM ERROR] Dependency installation failed (exit {result.returncode}). Project was not started.\n")
+                    raise RuntimeError(f"Dependency installation failed (exit {result.returncode}). Open project logs for the exact package error.")
+                lf.write("\n[SYSTEM] Dependencies installed successfully.\n")
+        if current_hash:
+            temp_state = state_file.with_suffix(".tmp")
+            temp_state.write_text(json.dumps({"runtime": runtime, "manifest_hash": current_hash}), encoding="utf-8")
+            os.replace(temp_state, state_file)
     return env
 
-def get_run_command(runtime, main_file):
-    ext = Path(main_file).suffix.lower()
-    if runtime == "node" or ext in (".js", ".ts", ".mjs"):
+
+def get_run_command(runtime, main_file, port=8080, project_dir=None):
+    project_dir = Path(project_dir or ".")
+    main_path = Path(main_file)
+    if runtime == "static":
+        return [sys.executable, "-m", "http.server", str(port), "--bind", "0.0.0.0"]
+    if runtime == "python":
+        return [project_python_executable(project_dir, create=False), "-u", main_file]
+    if runtime == "node":
+        package_json = project_dir / "package.json"
+        if package_json.exists():
+            try:
+                package = json.loads(package_json.read_text())
+                if package.get("scripts", {}).get("start"):
+                    return ["npm", "start"]
+            except (OSError, ValueError):
+                pass
+        if main_path.suffix.lower() in {".ts", ".tsx"}:
+            return ["npx", "tsx", main_file]
         return ["node", main_file]
-    elif runtime == "php" or ext == ".php":
-        return ["php", main_file]
-    elif runtime == "go" or ext == ".go":
-        return ["go", "run", main_file]
-    elif runtime == "sh" or ext == ".sh":
-        return ["bash", main_file]
-    elif runtime == "static":
-        return [sys.executable, "-m", "http.server", "8080"]
-    else:
-        return [sys.executable, "-u", main_file]
+    if runtime == "php":
+        if main_file == "artisan" or (project_dir / "artisan").is_file():
+            return ["php", "artisan", "serve", "--host=0.0.0.0", f"--port={port}"]
+        return ["php", "-S", f"0.0.0.0:{port}", "-t", "."]
+    if runtime == "ruby":
+        if main_file == "config.ru":
+            return ["bundle", "exec", "rackup", "--host", "0.0.0.0", "--port", str(port)]
+        return (["bundle", "exec", "ruby", main_file]
+                if (project_dir / "Gemfile").exists() else ["ruby", main_file])
+    if runtime == "go":
+        return ["go", "run", "."] if (project_dir / "go.mod").exists() else ["go", "run", main_file]
+    if runtime == "java":
+        if main_path.suffix.lower() == ".jar":
+            return ["java", "-jar", main_file]
+        if main_path.suffix.lower() == ".java":
+            return ["java", main_file]
+        if (project_dir / "mvnw").exists():
+            return ["sh", "mvnw", "spring-boot:run"]
+        if (project_dir / "pom.xml").exists() and shutil.which("mvn"):
+            return ["mvn", "spring-boot:run"]
+        if (project_dir / "gradlew").exists():
+            return ["sh", "gradlew", "bootRun"]
+        raise RuntimeError("Java project needs a runnable .jar/.java file or a Maven/Gradle web entry point. Set a custom command in Settings if needed.")
+    if runtime == "rust":
+        if (project_dir / "Cargo.toml").exists():
+            return ["cargo", "run", "--release"]
+        raise RuntimeError("Rust projects need Cargo.toml. Upload the complete Cargo project.")
+    if runtime == "dotnet":
+        if main_path.suffix.lower() == ".dll":
+            return ["dotnet", main_file]
+        return ["dotnet", "run", "--project", main_file, "--urls", f"http://0.0.0.0:{port}"]
+    raise RuntimeError(f"Unsupported runtime: {runtime}")
 
 def _sync_process_status():
     data = load_data()
@@ -295,7 +610,7 @@ def auto_restart_server(name):
                 del RUNNING_PROCESSES[name]
         
         extract_dir = SERVERS_DIR / name / "extracted"
-        main_file = cfg.get("main_file") or auto_detect_main_file(extract_dir)
+        main_file = cfg.get("main_file") or auto_detect_main_file(extract_dir, cfg.get("runtime", "python"))
         main_cmd = cfg.get("main_command") or ""
         main_path = extract_dir / main_file
         
@@ -303,18 +618,25 @@ def auto_restart_server(name):
             return
         
         log_path = SERVERS_DIR / name / "logs.txt"
+        # Prepare the project first: Python preparation creates its local .venv.
+        # Resolve the default command afterwards so START uses that interpreter,
+        # rather than accidentally falling back to Bodi's global Python.
+        env = prepare_environment_and_deps(extract_dir, log_path, cfg.get("runtime", "python"))
         if main_cmd:
             cmd = shlex.split(main_cmd)
         else:
-            cmd = get_run_command(cfg.get("runtime", "python"), main_file)
-            
-        env = prepare_environment_and_deps(extract_dir, log_path, cfg.get("runtime", "python"))
+            cmd = get_run_command(cfg.get("runtime", "python"), main_file, cfg.get("port", 8080), extract_dir)
+        env.update(decrypt_project_env(cfg))
         env["PORT"] = str(cfg.get("port", 8080))
         
         with open(log_path, "a") as lf:
             lf.write(f"\n{'='*50}\n[{datetime.now().isoformat()}] AUTO-RESTART triggered\n{'='*50}\n")
         log_file = open(log_path, "a")
-        proc = subprocess.Popen(cmd, cwd=str(extract_dir), stdout=log_file, stderr=log_file, env=env, preexec_fn=os.setsid)
+        try:
+            proc = subprocess.Popen(cmd, cwd=str(extract_dir), stdout=log_file, stderr=log_file, env=env, preexec_fn=os.setsid)
+        except Exception:
+            log_file.close()
+            raise
         RUNNING_PROCESSES[name] = {"proc": proc, "log_file": log_file}
         cfg["status"] = "running"
         cfg["pid"] = proc.pid
@@ -339,7 +661,7 @@ def auto_restart_monitor():
                 
                 if cfg.get("desired_state", "stopped") == "running" and cfg.get("status") == "stopped":
                     extract_dir = SERVERS_DIR / name / "extracted"
-                    main_file = cfg.get("main_file") or auto_detect_main_file(extract_dir)
+                    main_file = cfg.get("main_file") or auto_detect_main_file(extract_dir, cfg.get("runtime", "python"))
                     if (extract_dir / main_file).exists():
                         threading.Thread(target=auto_restart_server, args=[name], daemon=True).start()
             
@@ -350,7 +672,7 @@ def auto_restart_monitor():
 threading.Thread(target=auto_restart_monitor, daemon=True).start()
 
 # ==================== LANDING + LOGIN ====================
-USERNAME_RE = re.compile(r"^[a-z0-9_.-]{2,20}$")
+USERNAME_RE = re.compile(r"^[a-z0-9_.-]{1,64}$")
 
 def site_name_value():
     return SITE_NAME
@@ -362,7 +684,6 @@ def landing():
         return redirect(url_for("dashboard"))
     data = load_data()
     return render_template("landing.html", site_name=site_name_value(),
-                           total_users=len(data.get("users", {})),
                            total_servers=len(data.get("servers", {})),
                            theme_color=get_theme_color())
 
@@ -418,12 +739,28 @@ def admin_users():
                 raise ValueError
         except ValueError:
             error = "تحقق من السعر والمدة (المدة من يوم إلى 3650 يومًا)."
-        if not USERNAME_RE.match(username):
-            error = "اسم المستخدم يجب أن يكون 2-20 حرفًا إنجليزيًا أو رقمًا."
-        elif username in users:
+        username_length_raw = request.form.get("username_length", "").strip()
+        password_length_raw = request.form.get("password_length", "").strip()
+        try:
+            username_length = int(username_length_raw) if username_length_raw else None
+            password_length = int(password_length_raw) if password_length_raw else None
+            if username_length is not None and not 1 <= username_length <= 64:
+                raise ValueError
+            if password_length is not None and not 1 <= password_length <= 256:
+                raise ValueError
+        except ValueError:
+            username_length = password_length = None
+            error = "عدد الحروف يجب أن يكون ضمن الحدود الموضحة."
+        if not error and not USERNAME_RE.match(username):
+            error = "اسم المستخدم يجب أن يكون من 1 إلى 64 حرفًا إنجليزيًا أو رقمًا أو ( _ . - )."
+        elif not error and username_length is not None and len(username) != username_length:
+            error = f"اسم المستخدم يجب أن يتكون من {username_length} حرفًا بالضبط."
+        elif not error and username in users:
             error = "اسم المستخدم موجود بالفعل."
-        elif len(password) < 8:
-            error = "كلمة المرور يجب ألا تقل عن 8 أحرف."
+        elif not error and (not password or len(password) > 256):
+            error = "كلمة المرور مطلوبة وبحد أقصى 256 حرفًا."
+        elif not error and password_length is not None and len(password) != password_length:
+            error = f"كلمة المرور يجب أن تتكون من {password_length} حرفًا بالضبط."
         if not error:
             now = datetime.now(timezone.utc)
             users[username] = {
@@ -534,7 +871,7 @@ def system_stats():
 def create_server():
     name = request.form.get("name", "").strip().replace(" ", "-")
     runtime = request.form.get("runtime", "python")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{2,40}", name) or runtime not in ("python", "node"):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{2,40}", name) or runtime not in SUPPORTED_RUNTIMES:
         return redirect(url_for("dashboard"))
     data = load_data()
     if name in data["servers"]:
@@ -596,7 +933,17 @@ def server_detail(name):
         cfg["main_command"] = ""
     extract_dir = SERVERS_DIR / name / "extracted"
     files = list_files(extract_dir)
-    return render_template("server.html", server_name=name, config=cfg, files=files, theme_color=get_theme_color())
+    try:
+        env_keys = sorted(decrypt_project_env(cfg).keys())
+        env_error = None
+    except RuntimeError as exc:
+        env_keys = []
+        env_error = str(exc)
+    return render_template(
+        "server.html", server_name=name, config=cfg, files=files,
+        env_keys=env_keys, env_error=env_error,
+        env_secret_ready=bool(PLATFORM_SECRET_KEY), theme_color=get_theme_color()
+    )
 
 def list_files(directory, base=""):
     result = []
@@ -614,100 +961,213 @@ def list_files(directory, base=""):
         pass
     return result
 
-def pip_run(args, cwd=None):
-    """Run pip; retry with --break-system-packages on PEP 668 hosts."""
-    base = [sys.executable, "-m", "pip", "install"]
-    res = subprocess.run(base + args, cwd=cwd, capture_output=True, text=True)
-    if res.returncode != 0 and "externally-managed" in (res.stderr or ""):
-        res = subprocess.run(base + ["--break-system-packages"] + args, cwd=cwd, capture_output=True, text=True)
-    return res
+def pip_run(args, cwd=None, python_executable=None):
+    """Install Python packages in the owning project's virtual environment."""
+    project_dir = Path(cwd or BASE_DIR)
+    safe_env = safe_project_base_env(project_dir)
+    interpreter = python_executable or project_python_executable(project_dir, create=True)
+    base = [interpreter, "-m", "pip", "install"]
+    return subprocess.run(base + args, cwd=cwd, env=safe_env, capture_output=True, text=True)
 
 def _auto_install_from_files(name):
-    """After upload: install modules from requirements.txt / package.json (runs in background, logs to console)."""
+    """Prepare dependencies after upload; errors are written to the project's log."""
     extract_dir = SERVERS_DIR / name / "extracted"
     log_path = SERVERS_DIR / name / "logs.txt"
-    def log(msg):
-        with open(log_path, "a") as lf:
-            lf.write(msg)
     try:
-        reqs = [p for p in extract_dir.rglob("requirements.txt") if "node_modules" not in p.parts]
-        reqs.sort(key=lambda p: len(p.parts))
-        if reqs:
-            req = reqs[0]
-            log(f"\n[AUTO-INSTALL] requirements.txt found ({req.relative_to(extract_dir)}). Installing modules...\n")
-            res = pip_run(["-r", str(req)], cwd=str(req.parent))
-            if res.returncode == 0:
-                log("[AUTO-INSTALL] DONE: all modules installed successfully\n")
-            else:
-                log((res.stderr or res.stdout or "")[-1500:] + "\n[AUTO-INSTALL] FAILED: some modules could not be installed\n")
-        pkgs = [p for p in extract_dir.rglob("package.json") if "node_modules" not in p.parts]
-        pkgs.sort(key=lambda p: len(p.parts))
-        if pkgs:
-            pj = pkgs[0]
-            log(f"\n[AUTO-INSTALL] package.json found. Running npm install...\n")
-            res = subprocess.run(["npm", "install"], cwd=str(pj.parent), capture_output=True, text=True)
-            if res.returncode == 0:
-                log("[AUTO-INSTALL] DONE: npm modules installed successfully\n")
-            else:
-                log((res.stderr or res.stdout or "")[-1500:] + "\n[AUTO-INSTALL] FAILED: npm install error\n")
-    except Exception as e:
-        log(f"[AUTO-INSTALL] ERROR: {e}\n")
+        data = load_data()
+        cfg = data.get("servers", {}).get(name, {})
+        runtime = cfg.get("runtime", "python")
+        prepare_environment_and_deps(extract_dir, log_path, runtime)
+    except Exception as exc:
+        with open(log_path, "a", encoding="utf-8") as lf:
+            lf.write(f"\n[AUTO-INSTALL] FAILED: {exc}\n")
+
+@app.route("/server/<name>/env", methods=["POST"])
+@login_required
+def save_server_env(name):
+    data = load_data()
+    cfg = data.get("servers", {}).get(name)
+    if not cfg:
+        return jsonify({"success": False, "error": "Server not found"}), 404
+    if cfg.get("owner") != session["username"]:
+        return jsonify({"success": False, "error": "Access denied"}), 403
+
+    payload = request.get_json(silent=True) or {}
+    key = str(payload.get("name", "")).strip()
+    value = payload.get("value", "")
+    if not ENV_NAME_RE.fullmatch(key):
+        return jsonify({"success": False, "error": "اسم المتغير غير صالح."}), 400
+    if key.upper() in ENV_RESERVED_NAMES:
+        return jsonify({"success": False, "error": "هذا الاسم محجوز للنظام ولا يمكن تغييره."}), 400
+    if not isinstance(value, str) or len(value) > 16384 or "\x00" in value:
+        return jsonify({"success": False, "error": "القيمة غير صالحة أو أكبر من 16 كيلوبايت."}), 400
+
+    try:
+        values = decrypt_project_env(cfg)
+        values[key] = value
+        encrypt_project_env(cfg, values)
+        data["servers"][name] = cfg
+        save_data(data)
+    except (RuntimeError, ValueError) as exc:
+        return jsonify({"success": False, "error": str(exc)}), 503
+    return jsonify({"success": True, "keys": sorted(values.keys())})
+
+
+@app.route("/server/<name>/env/<key>/delete", methods=["POST"])
+@login_required
+def delete_server_env(name, key):
+    data = load_data()
+    cfg = data.get("servers", {}).get(name)
+    if not cfg:
+        return jsonify({"success": False, "error": "Server not found"}), 404
+    if cfg.get("owner") != session["username"]:
+        return jsonify({"success": False, "error": "Access denied"}), 403
+    if not ENV_NAME_RE.fullmatch(key):
+        return jsonify({"success": False, "error": "اسم المتغير غير صالح."}), 400
+    try:
+        values = decrypt_project_env(cfg)
+        if key not in values:
+            return jsonify({"success": False, "error": "Variable not found"}), 404
+        values.pop(key)
+        encrypt_project_env(cfg, values)
+        data["servers"][name] = cfg
+        save_data(data)
+    except (RuntimeError, ValueError) as exc:
+        return jsonify({"success": False, "error": str(exc)}), 503
+    return jsonify({"success": True, "keys": sorted(values.keys())})
+
 
 @app.route("/server/<name>/upload", methods=["POST"])
 @login_required
 def upload_file(name):
     data = load_data()
-    cfg = data["servers"].get(name)
+    cfg = data.get("servers", {}).get(name)
     if not cfg:
         return jsonify({"success": False, "error": "Server not found"}), 404
-    
     if cfg.get("owner") != session["username"]:
         return jsonify({"success": False, "error": "Access denied"}), 403
-    
-    if "file" not in request.files:
-        return jsonify({"success": False, "error": "No file uploaded"}), 400
-    
-    f = request.files["file"]
-    safe_name = secure_filename(f.filename or "")
+
+    uploaded = request.files.get("file")
+    original_name = (uploaded.filename or "").strip() if uploaded else ""
+    if not uploaded or not original_name:
+        return jsonify({"success": False, "error": "Please choose a file first"}), 400
+
+    normalized_name = original_name.replace("\\", "/")
+    safe_name = secure_filename(Path(normalized_name).name)
     if not safe_name:
         return jsonify({"success": False, "error": "Invalid filename"}), 400
-    
-    extract_dir = (SERVERS_DIR / name / "extracted").resolve()
+
+    server_dir = (SERVERS_DIR / name).resolve()
+    extract_dir = (server_dir / "extracted").resolve()
+    if server_dir not in extract_dir.parents:
+        return jsonify({"success": False, "error": "Invalid project path"}), 400
     extract_dir.mkdir(parents=True, exist_ok=True)
-    
-    upload_path = SERVERS_DIR / name / f"upload_{safe_name}"
-    f.save(upload_path)
-    
-    extracted_files = []
-    
-    if f.filename.lower().endswith(".zip"):
-        try:
-            with zipfile.ZipFile(upload_path, "r") as z:
-                for member in z.infolist():
-                    member_path = (extract_dir / member.filename).resolve()
-                    if member_path != extract_dir and extract_dir not in member_path.parents:
-                        upload_path.unlink(missing_ok=True)
-                        return jsonify({"success": False, "error": "Invalid zip path"}), 400
-                z.extractall(extract_dir)
-                for member in z.infolist():
-                    if not member.is_dir():
-                        extracted_files.append(member.filename)
-            upload_path.unlink(missing_ok=True)
-        except Exception as e:
-            upload_path.unlink(missing_ok=True)
-            return jsonify({"success": False, "error": f"Zip extraction failed: {str(e)}"}), 500
-    else:
-        dest = extract_dir / safe_name
-        shutil.move(str(upload_path), str(dest))
-        extracted_files = [safe_name]
-        
-    if not cfg.get("main_file"):
-        cfg["main_file"] = auto_detect_main_file(extract_dir)
-        data['servers'][name] = cfg
+
+    upload_path = server_dir / f"upload_{uuid.uuid4().hex}_{safe_name}"
+    try:
+        uploaded.save(upload_path)
+        extracted_files = []
+
+        if Path(normalized_name).suffix.lower() == ".zip":
+            max_zip_files = 5000
+            max_expanded_size = 500 * 1024 * 1024
+            try:
+                with zipfile.ZipFile(upload_path, "r") as archive:
+                    members = archive.infolist()
+                    if len(members) > max_zip_files:
+                        return jsonify({"success": False, "error": "ملف ZIP يحتوي على عدد ملفات أكبر من المسموح."}), 400
+                    total_size = sum(member.file_size for member in members if not member.is_dir())
+                    if total_size > max_expanded_size:
+                        return jsonify({"success": False, "error": "الحجم بعد فك الضغط أكبر من الحد المسموح."}), 400
+
+                    validated = []
+                    for member in members:
+                        normalized = member.filename.replace("\\", "/")
+                        parts = [part for part in normalized.split("/") if part not in ("", ".")]
+                        mode = (member.external_attr >> 16) & 0o170000
+                        if (not parts or normalized.startswith("/") or ".." in parts
+                                or (parts and ":" in parts[0]) or mode == 0o120000):
+                            return jsonify({"success": False, "error": "Invalid zip path or link"}), 400
+                        target = extract_dir.joinpath(*parts).resolve()
+                        if target != extract_dir and extract_dir not in target.parents:
+                            return jsonify({"success": False, "error": "Invalid zip path"}), 400
+                        validated.append((member, target, member.is_dir()))
+
+                    for member, target, is_dir in validated:
+                        if is_dir:
+                            target.mkdir(parents=True, exist_ok=True)
+                            continue
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        # Re-check after directory creation to avoid writing through a pre-existing symlink.
+                        resolved_target = target.resolve()
+                        if resolved_target != extract_dir and extract_dir not in resolved_target.parents:
+                            return jsonify({"success": False, "error": "Invalid zip destination"}), 400
+                        with archive.open(member, "r") as source, open(resolved_target, "wb") as destination:
+                            shutil.copyfileobj(source, destination)
+                        extracted_files.append(resolved_target.relative_to(extract_dir).as_posix())
+            except zipfile.BadZipFile:
+                return jsonify({"success": False, "error": "The ZIP file is damaged or invalid"}), 400
+            except (OSError, RuntimeError, ValueError, zipfile.LargeZipFile) as exc:
+                return jsonify({"success": False, "error": f"ZIP extraction failed: {exc}"}), 400
+        else:
+            dest = (extract_dir / safe_name).resolve()
+            if dest != extract_dir and extract_dir not in dest.parents:
+                return jsonify({"success": False, "error": "Invalid project path"}), 400
+            shutil.move(str(upload_path), str(dest))
+            extracted_files = [safe_name]
+
+        detected_main = auto_detect_main_file(extract_dir, cfg.get("runtime", "python"))
+        if not cfg.get("main_file") or not (extract_dir / cfg.get("main_file", "")).is_file():
+            cfg["main_file"] = detected_main
+        data["servers"][name] = cfg
         save_data(data)
 
-    threading.Thread(target=_auto_install_from_files, args=(name,), daemon=True).start()
-    return redirect(url_for('server_detail', name=name))
+        threading.Thread(target=_auto_install_from_files, args=(name,), daemon=True).start()
+        return jsonify({"success": True, "message": "Upload completed successfully", "files": extracted_files})
+    except OSError as exc:
+        return jsonify({"success": False, "error": f"Upload failed: {exc}"}), 500
+    finally:
+        try:
+            upload_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+def validate_server_settings(payload, current_config):
+    """Validate user-editable launch settings before persisting them."""
+    if not isinstance(payload, dict):
+        return None, "Invalid settings payload"
+
+    main_file = payload.get("main_file", current_config.get("main_file", ""))
+    main_command = payload.get("main_command", current_config.get("main_command", ""))
+    port_value = payload.get("port", current_config.get("port", 8080))
+
+    if not isinstance(main_file, str) or len(main_file) > 255 or "\x00" in main_file:
+        return None, "Invalid main file"
+    normalized_main_file = main_file.strip().replace("\\", "/")
+    main_parts = normalized_main_file.split("/") if normalized_main_file else []
+    if normalized_main_file and (
+        normalized_main_file.startswith("/")
+        or any(part in ("", ".", "..") for part in main_parts)
+    ):
+        return None, "Main file must be a relative project path"
+
+    if not isinstance(main_command, str) or len(main_command) > 512 or "\x00" in main_command:
+        return None, "Invalid custom command (maximum 512 characters)"
+
+    if isinstance(port_value, bool) or not isinstance(port_value, (int, str)):
+        return None, "Port must be an integer between 1 and 65535"
+    try:
+        port = int(port_value)
+        if str(port) != str(port_value).strip() or not 1 <= port <= 65535:
+            raise ValueError
+    except (TypeError, ValueError):
+        return None, "Port must be an integer between 1 and 65535"
+
+    return {
+        "main_file": normalized_main_file,
+        "main_command": main_command.strip(),
+        "port": port,
+    }, None
 
 
 @app.route("/server/<name>/settings", methods=["POST"])
@@ -717,14 +1177,15 @@ def save_settings(name):
     cfg = data["servers"].get(name)
     if not cfg:
         return jsonify({"success": False, "error": "Server not found"}), 404
-    
+
     if cfg.get("owner") != session["username"]:
         return jsonify({"success": False, "error": "Access denied"}), 403
-    
-    payload = request.get_json()
-    cfg["main_file"] = payload.get("main_file", cfg.get("main_file", ""))
-    cfg["main_command"] = payload.get("main_command", cfg.get("main_command", ""))
-    cfg["port"] = payload.get("port", cfg.get("port", 8080))
+
+    settings, error = validate_server_settings(request.get_json(silent=True), cfg)
+    if error:
+        return jsonify({"success": False, "error": error}), 400
+
+    cfg.update(settings)
     data["servers"][name] = cfg
     save_data(data)
     return jsonify({"success": True})
@@ -745,30 +1206,36 @@ def start_server(name):
         return jsonify({"success": False, "error": "Already running"})
     
     extract_dir = SERVERS_DIR / name / "extracted"
-    main_file = cfg.get("main_file") or auto_detect_main_file(extract_dir)
+    main_file = cfg.get("main_file") or auto_detect_main_file(extract_dir, cfg.get("runtime", "python"))
     main_cmd = cfg.get("main_command") or ""
-    main_path = extract_dir / main_file
-    
-    if not main_path.exists():
+    main_path = (extract_dir / main_file).resolve()
+    if main_path != extract_dir.resolve() and extract_dir.resolve() not in main_path.parents:
+        return jsonify({"success": False, "error": "Invalid main file path"}), 400
+    if not main_path.is_file():
         return jsonify({"success": False, "error": f"{main_file} not found. Upload your files first."})
     
     log_path = SERVERS_DIR / name / "logs.txt"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     
-    if main_cmd:
-        cmd = shlex.split(main_cmd)
-    else:
-        cmd = get_run_command(cfg.get("runtime", "python"), main_file)
-    
-    env = prepare_environment_and_deps(extract_dir, log_path, cfg.get("runtime", "python"))
-    env["PORT"] = str(cfg.get("port", 8080))
-    
     try:
+        # Prepare dependencies and the project-local runtime before resolving
+        # the launch command (especially important for Python .venv projects).
+        env = prepare_environment_and_deps(extract_dir, log_path, cfg.get("runtime", "python"))
+        if main_cmd:
+            cmd = shlex.split(main_cmd)
+        else:
+            cmd = get_run_command(cfg.get("runtime", "python"), main_file, cfg.get("port", 8080), extract_dir)
+        env.update(decrypt_project_env(cfg))
+        env["PORT"] = str(cfg.get("port", 8080))
         cfg["desired_state"] = "running"
         with open(log_path, "a") as lf:
             lf.write(f"\n{'='*50}\n[{datetime.now().isoformat()}] Starting: {' '.join(cmd)}\n{'='*50}\n")
         log_file = open(log_path, "a")
-        proc = subprocess.Popen(cmd, cwd=str(extract_dir), stdout=log_file, stderr=log_file, env=env, preexec_fn=os.setsid)
+        try:
+            proc = subprocess.Popen(cmd, cwd=str(extract_dir), stdout=log_file, stderr=log_file, env=env, preexec_fn=os.setsid)
+        except Exception:
+            log_file.close()
+            raise
         RUNNING_PROCESSES[name] = {"proc": proc, "log_file": log_file}
         cfg["status"] = "running"
         cfg["pid"] = proc.pid
@@ -888,11 +1355,16 @@ def exec_command(name):
         # shlex ব্যবহার করে নিরাপদে আর্গুমেন্ট পার্স করা হচ্ছে
         cmd_args = shlex.split(cmd_text)
         with open(log_path, "a") as lf:
+            command_env = safe_project_base_env(extract_dir)
+            command_env.update(decrypt_project_env(cfg))
+            command_env["PORT"] = str(cfg.get("port", 8080))
             subprocess.Popen(
                 cmd_args,
                 cwd=str(extract_dir),
                 stdout=lf,
-                stderr=lf
+                stderr=lf,
+                env=command_env,
+                preexec_fn=os.setsid
             )
         return jsonify({"success": True})
     except Exception as e:
@@ -928,6 +1400,9 @@ def list_packages(name):
         return jsonify({"success": False, "error": "Access denied"}), 403
 
     runtime = cfg.get("runtime", "python")
+    if runtime not in {"python", "node"}:
+        return jsonify({"success": True, "packages": [], "runtime": runtime,
+                        "message": "Use the project's native manifest and runtime build tools for this language."})
     installed = []
 
     try:
@@ -968,9 +1443,9 @@ def _run_install(name, runtime, pkg_name, version):
         log(f"\n[PACKAGE] Installing {label} ...\n")
         if runtime == "node":
             cmd = ["npm", "install", label]
-            res = subprocess.run(cmd, cwd=str(extract_dir), capture_output=True, text=True)
+            res = subprocess.run(cmd, cwd=str(extract_dir), env=safe_project_base_env(extract_dir), capture_output=True, text=True)
         else:
-            res = pip_run([label])
+            res = pip_run([label], cwd=str(extract_dir), python_executable=project_python_executable(extract_dir, create=True))
         if res.returncode != 0:
             log((res.stderr or res.stdout or "")[-1500:] + f"\n[PACKAGE] FAILED: {label}\n")
             return
@@ -982,7 +1457,7 @@ def _run_install(name, runtime, pkg_name, version):
             req_file.write_text("\n".join(lines) + "\n")
         log(f"[PACKAGE] DONE: {label} installed successfully\n")
     except Exception as e:
-        log(f"[PACKAGE] ERROR: {e}\n")
+        log(f"[PACKAGE] ERROR: {label}: {e}\n")
 
 @app.route("/server/<name>/packages/install", methods=["POST"])
 @login_required
@@ -1000,6 +1475,8 @@ def install_package(name):
         return jsonify({"success": False, "error": "Invalid package name"}), 400
 
     runtime = cfg.get("runtime", "python")
+    if runtime not in {"python", "node"}:
+        return jsonify({"success": False, "error": "For this runtime, add dependencies to its native manifest and upload the updated project."}), 400
     (SERVERS_DIR / name / "extracted").mkdir(parents=True, exist_ok=True)
     threading.Thread(target=_run_install, args=(name, runtime, pkg_name, version), daemon=True).start()
     return jsonify({"success": True, "message": f"Installing {pkg_name}... check LOGS"})
@@ -1022,6 +1499,290 @@ def delete_file(name):
         target.unlink()
     return jsonify({"success": True})
 
+
+
+# ==================== ADVANCED FILE WORKSPACE ====================
+MAX_EDIT_BYTES = 2 * 1024 * 1024
+HISTORY_LIMIT = 30
+
+def _owned_project(name):
+    data = load_data()
+    cfg = data.get("servers", {}).get(name)
+    if not cfg:
+        return None, None, (jsonify({"success": False, "error": "Server not found"}), 404)
+    if cfg.get("owner") != session.get("username"):
+        return None, None, (jsonify({"success": False, "error": "Access denied"}), 403)
+    base = (SERVERS_DIR / name / "extracted").resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    return cfg, base, None
+
+def _safe_project_path(base, rel, allow_root=False):
+    rel = str(rel or "").replace("\\\\", "/").strip()
+    if not rel:
+        return base if allow_root else None
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    if any(p == ".." or "\x00" in p for p in parts):
+        return None
+    target = base.joinpath(*parts).resolve()
+    if target != base and base not in target.parents:
+        return None
+    # Reject symlinks, including symlinks in existing parent components.
+    cur = base
+    for part in parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return None
+    return target
+
+def _meta_dir(name):
+    p = SERVERS_DIR / name / ".bodi_meta"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+def _record_file_history(name, base, target):
+    if not target.exists() or not target.is_file():
+        return
+    rel = target.relative_to(base).as_posix()
+    if target.stat().st_size > MAX_EDIT_BYTES:
+        return
+    history = _meta_dir(name) / "history"
+    history.mkdir(exist_ok=True)
+    entries = sorted(history.glob("*.json"))
+    record = {"path": rel, "content": base64.b64encode(target.read_bytes()).decode("ascii"),
+              "created": datetime.now(timezone.utc).isoformat()}
+    (history / f"{int(time.time()*1000)}_{uuid.uuid4().hex}.json").write_text(
+        json.dumps(record), encoding="utf-8")
+    entries = sorted(history.glob("*.json"), key=lambda p:p.stat().st_mtime)
+    for old in entries[:-HISTORY_LIMIT]:
+        old.unlink(missing_ok=True)
+
+@app.route("/server/<name>/workspace/tree")
+@login_required
+def workspace_tree(name):
+    cfg, base, err = _owned_project(name)
+    if err: return err
+    rel = request.args.get("path", "")
+    folder = _safe_project_path(base, rel, allow_root=True)
+    if folder is None or not folder.is_dir():
+        return jsonify({"success":False,"error":"Folder not found"}),404
+    items=[]
+    try:
+        for p in sorted(folder.iterdir(), key=lambda x:(not x.is_dir(),x.name.lower())):
+            if p.is_symlink(): continue
+            items.append({"name":p.name,"path":p.relative_to(base).as_posix(),
+                          "type":"dir" if p.is_dir() else "file",
+                          "size":p.stat().st_size if p.is_file() else 0})
+    except OSError as exc:
+        return jsonify({"success":False,"error":str(exc)}),400
+    return jsonify({"success":True,"path":rel,"items":items})
+
+@app.route("/server/<name>/workspace/read", methods=["POST"])
+@login_required
+def workspace_read(name):
+    cfg, base, err = _owned_project(name)
+    if err: return err
+    rel=(request.get_json(silent=True) or {}).get("path","")
+    target=_safe_project_path(base,rel)
+    if target is None or not target.is_file(): return jsonify({"success":False,"error":"File not found"}),404
+    try:
+        if target.stat().st_size > MAX_EDIT_BYTES: return jsonify({"success":False,"error":"File is larger than 2 MB and cannot be opened in the editor."}),413
+        raw=target.read_bytes()
+        content=raw.decode("utf-8")
+    except UnicodeDecodeError: return jsonify({"success":False,"error":"Binary file cannot be edited as text."}),415
+    except OSError as exc: return jsonify({"success":False,"error":str(exc)}),400
+    return jsonify({"success":True,"path":rel,"content":content})
+
+@app.route("/server/<name>/workspace/write", methods=["POST"])
+@login_required
+def workspace_write(name):
+    cfg, base, err = _owned_project(name)
+    if err: return err
+    payload=request.get_json(silent=True) or {}
+    rel=payload.get("path","")
+    content=payload.get("content","")
+    target=_safe_project_path(base,rel)
+    if target is None or not isinstance(content,str) or not rel:
+        return jsonify({"success":False,"error":"Invalid file path or content"}),400
+    encoded=content.encode("utf-8")
+    if len(encoded)>MAX_EDIT_BYTES: return jsonify({"success":False,"error":"Maximum editable file size is 2 MB."}),413
+    try:
+        if target.exists() and not target.is_file(): return jsonify({"success":False,"error":"Path is not a file"}),400
+        _record_file_history(name,base,target)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        temp=target.with_name("."+target.name+"."+uuid.uuid4().hex+".tmp")
+        temp.write_bytes(encoded)
+        os.replace(temp,target)
+    except OSError as exc: return jsonify({"success":False,"error":str(exc)}),500
+    return jsonify({"success":True,"message":"Saved","bytes":len(encoded)})
+
+@app.route("/server/<name>/workspace/create", methods=["POST"])
+@login_required
+def workspace_create(name):
+    cfg, base, err = _owned_project(name)
+    if err: return err
+    payload=request.get_json(silent=True) or {}
+    rel=payload.get("path","")
+    kind=payload.get("type","file")
+    target=_safe_project_path(base,rel)
+    if target is None or not rel or target.exists() or kind not in ("file","dir"):
+        return jsonify({"success":False,"error":"Invalid path or item already exists"}),400
+    try:
+        target.parent.mkdir(parents=True,exist_ok=True)
+        if kind=="dir": target.mkdir()
+        else: target.write_text("",encoding="utf-8")
+    except OSError as exc: return jsonify({"success":False,"error":str(exc)}),400
+    return jsonify({"success":True})
+
+@app.route("/server/<name>/workspace/delete", methods=["POST"])
+@login_required
+def workspace_delete(name):
+    cfg, base, err = _owned_project(name)
+    if err: return err
+    rel=(request.get_json(silent=True) or {}).get("path","")
+    target=_safe_project_path(base,rel)
+    if target is None or target==base or not target.exists(): return jsonify({"success":False,"error":"Item not found"}),404
+    if target.is_dir():
+        # Record regular files individually before directory removal.
+        for child in target.rglob("*"):
+            if child.is_file() and not child.is_symlink(): _record_file_history(name,base,child)
+        shutil.rmtree(target)
+    else:
+        _record_file_history(name,base,target)
+        target.unlink()
+    return jsonify({"success":True})
+
+@app.route("/server/<name>/workspace/search", methods=["POST"])
+@login_required
+def workspace_search(name):
+    cfg, base, err = _owned_project(name)
+    if err: return err
+    query=(request.get_json(silent=True) or {}).get("query","").strip()
+    if not query: return jsonify({"success":False,"error":"Enter search text"}),400
+    results=[]
+    for p in base.rglob("*"):
+        if len(results)>=200: break
+        if not p.is_file() or p.is_symlink() or p.stat().st_size>MAX_EDIT_BYTES: continue
+        try:
+            for line_no,line in enumerate(p.read_text(encoding="utf-8").splitlines(),1):
+                if query.casefold() in line.casefold():
+                    results.append({"path":p.relative_to(base).as_posix(),"line":line_no,"text":line[:300]})
+                    if len(results)>=200: break
+        except (UnicodeDecodeError,OSError): continue
+    return jsonify({"success":True,"results":results})
+
+@app.route("/server/<name>/workspace/history")
+@login_required
+def workspace_history(name):
+    cfg, base, err = _owned_project(name)
+    if err: return err
+    rel=request.args.get("path","")
+    folder=_meta_dir(name)/"history"
+    items=[]
+    for p in sorted(folder.glob("*.json"),key=lambda x:x.stat().st_mtime,reverse=True):
+        try:
+            rec=json.loads(p.read_text(encoding="utf-8"))
+            if rec.get("path")==rel:
+                items.append({"id":p.stem,"created":rec.get("created","")})
+        except Exception: continue
+    return jsonify({"success":True,"items":items[:HISTORY_LIMIT]})
+
+@app.route("/server/<name>/workspace/history/restore", methods=["POST"])
+@login_required
+def workspace_restore_history(name):
+    cfg, base, err = _owned_project(name)
+    if err: return err
+    payload=request.get_json(silent=True) or {}
+    hid=str(payload.get("id",""))
+    if not re.fullmatch(r"[0-9]+_[a-f0-9]{32}",hid): return jsonify({"success":False,"error":"Invalid history entry"}),400
+    hp=_meta_dir(name)/"history"/(hid+".json")
+    if not hp.is_file(): return jsonify({"success":False,"error":"History entry not found"}),404
+    try:
+        rec=json.loads(hp.read_text(encoding="utf-8"))
+        target=_safe_project_path(base,rec.get("path",""))
+        content=base64.b64decode(rec.get("content",""),validate=True)
+        if target is None or len(content)>MAX_EDIT_BYTES: raise ValueError("Invalid history data")
+        _record_file_history(name,base,target)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        target.write_bytes(content)
+    except Exception as exc: return jsonify({"success":False,"error":str(exc)}),400
+    return jsonify({"success":True})
+
+@app.route("/server/<name>/workspace/backup")
+@login_required
+def workspace_backup(name):
+    cfg, base, err = _owned_project(name)
+    if err: return err
+    import io
+    memory=io.BytesIO()
+    with zipfile.ZipFile(memory,"w",zipfile.ZIP_DEFLATED) as archive:
+        for p in base.rglob("*"):
+            if p.is_file() and not p.is_symlink():
+                archive.write(p,p.relative_to(base).as_posix())
+    from flask import send_file
+    memory.seek(0)
+    return send_file(memory,mimetype="application/zip",as_attachment=True,
+                     download_name=f"{name}-backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip")
+
+@app.route("/server/<name>/workspace/restore", methods=["POST"])
+@login_required
+def workspace_restore_backup(name):
+    cfg, base, err = _owned_project(name)
+    if err: return err
+    uploaded=request.files.get("backup")
+    if not uploaded or not uploaded.filename.lower().endswith(".zip"):
+        return jsonify({"success":False,"error":"Choose a ZIP backup"}),400
+    import io
+    try:
+        raw=uploaded.read(100*1024*1024+1)
+        if len(raw)>100*1024*1024: return jsonify({"success":False,"error":"Backup exceeds 100 MB"}),413
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            members=archive.infolist()
+            if len(members)>5000 or sum(m.file_size for m in members)>500*1024*1024:
+                return jsonify({"success":False,"error":"Backup exceeds extraction limits"}),400
+            validated=[]
+            for member in members:
+                parts=[x for x in member.filename.replace("\\\\","/").split("/") if x not in ("",".")]
+                mode=(member.external_attr>>16)&0o170000
+                if not parts or member.filename.startswith("/") or ".." in parts or mode==0o120000:
+                    return jsonify({"success":False,"error":"Unsafe ZIP entry"}),400
+                target=_safe_project_path(base,"/".join(parts))
+                if target is None: return jsonify({"success":False,"error":"Unsafe backup path"}),400
+                validated.append((member,target))
+            # Take history snapshots before replacing existing files.
+            for _,target in validated:
+                if target.is_file(): _record_file_history(name,base,target)
+            for member,target in validated:
+                if member.is_dir(): target.mkdir(parents=True,exist_ok=True)
+                else:
+                    target.parent.mkdir(parents=True,exist_ok=True)
+                    with archive.open(member) as inp, open(target,"wb") as out_file:
+                        shutil.copyfileobj(inp,out_file)
+    except (zipfile.BadZipFile,OSError,ValueError,RuntimeError) as exc:
+        return jsonify({"success":False,"error":f"Restore failed: {exc}"}),400
+    return jsonify({"success":True,"message":"Backup restored"})
+
+@app.route("/server/<name>/workspace/resources")
+@login_required
+def workspace_resources(name):
+    cfg, base, err = _owned_project(name)
+    if err: return err
+    pid=cfg.get("pid")
+    process=None
+    try:
+        if pid and is_process_alive(pid):
+            process=psutil.Process(int(pid))
+            cpu=process.cpu_percent(interval=0.1)
+            memory=process.memory_info().rss
+            threads=process.num_threads()
+        else: cpu=0; memory=0; threads=0
+        return jsonify({"success":True,"running":bool(process),"cpu_percent":cpu,
+                        "memory_bytes":memory,"threads":threads,
+                        "host_ram_percent":psutil.virtual_memory().percent,
+                        "disk_percent":psutil.disk_usage(str(base)).percent})
+    except (psutil.Error,ValueError,OSError) as exc:
+        return jsonify({"success":False,"error":str(exc)}),200
+
+
 @app.route("/server/<name>/packages/remove", methods=["POST"])
 @login_required
 def remove_package(name):
@@ -1042,7 +1803,7 @@ def remove_package(name):
     try:
         if runtime == "node":
             cmd = ["npm", "uninstall", pkg_name]
-            res = subprocess.run(cmd, cwd=str(extract_dir), capture_output=True, text=True)
+            res = subprocess.run(cmd, cwd=str(extract_dir), env=safe_project_base_env(extract_dir), capture_output=True, text=True)
             if res.returncode != 0:
                 return jsonify({"success": False, "error": res.stderr or "Failed to remove NPM package"})
         else:

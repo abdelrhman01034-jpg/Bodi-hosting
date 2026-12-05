@@ -1,17 +1,6 @@
-flask==3.0.3
+# Dependencies required by the Bodi Hosting control panel itself.
+# Customer project packages belong in each customer's own requirements.txt.
+Flask==3.0.3
 gunicorn==22.0.0
-werkzeug==3.0.3
-psutil>=5.9.0
-requests
-aiohttp
-python-telegram-bot
-discord.py
-pandas
-numpy
-Pillow
-beautifulsoup4
-redis
-pymongo
-cryptography
-python-dotenv
-loguru
+psutil>=5.9.0,<7
+cryptography>=42.0.0,<46

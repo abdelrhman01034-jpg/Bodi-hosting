@@ -7,15 +7,18 @@
 :root{color-scheme:dark;--red:#ef233c;--bg:#08090d;--panel:#121218;--line:#292932;--muted:#a3a3ad}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 0,#260b10 0,transparent 48%),var(--bg);color:#fff;font:15px Arial,sans-serif;padding:24px}
 .wrap{max-width:1050px;margin:auto}.top{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:24px}.brand{display:flex;align-items:center;gap:12px}.brand img{width:56px;height:56px;object-fit:contain}.brand h1{font-size:21px;margin:0}.muted{color:var(--muted);font-size:13px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:17px;padding:20px;margin:16px 0}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.field label{display:block;color:#c5c5ce;font-size:13px;margin-bottom:7px}.field input{width:100%;padding:13px;border:1px solid #383842;border-radius:10px;background:#09090e;color:white}.btn{display:inline-block;border:0;border-radius:10px;background:var(--red);color:white;padding:12px 17px;font-weight:bold;text-decoration:none;cursor:pointer}.btn.secondary{background:#282832}.msg{padding:12px;border-radius:10px;margin:10px 0;background:#123b28;color:#a7f3c3}.err{background:#45151c;color:#ffb4bc}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:650px}th,td{text-align:right;padding:12px;border-bottom:1px solid var(--line);font-size:13px}th{color:#ff7a86}.actions{display:flex;gap:7px;align-items:center;flex-wrap:wrap}.actions form{display:flex;gap:5px}.actions input{width:65px;background:#09090e;border:1px solid #383842;border-radius:7px;color:white;padding:7px}.danger{background:#721c27}.good{color:#8be0a7}.warn{color:#ffb4bc}@media(max-width:650px){body{padding:14px}.grid{grid-template-columns:1fr}.top{align-items:flex-start}}
+.bodi-spinner{display:inline-block;width:12px;height:12px;border:2px solid currentColor;border-left-color:transparent;border-radius:50%;vertical-align:-2px;margin-inline-end:6px;animation:bodiSpin .7s linear infinite}@keyframes bodiSpin{to{transform:rotate(360deg)}}
 </style>
 </head>
 <body><main class="wrap">
 <div class="top"><div class="brand"><img src="/static/bodi-logo.png" alt=""><div><h1>Bodi Hosting</h1><div class="muted">لوحة إدارة المشتركين والتراخيص</div></div></div><a class="btn secondary" href="/dashboard">العودة للوحة التحكم</a></div>
 <section class="panel"><h2>إنشاء حساب جديد</h2><p class="muted">أنت تنشئ الحساب يدويًا، وتحدد كلمة مروره ومدته وسعر الباقة. لا يوجد تسجيل ذاتي للمستخدمين.</p>
 {% if message %}<div class="msg">{{ message }}</div>{% endif %}{% if error %}<div class="msg err">{{ error }}</div>{% endif %}
-<form method="post"><div class="grid">
-<div class="field"><label>اسم المستخدم</label><input name="username" required minlength="2" maxlength="20" pattern="[a-zA-Z0-9_.-]+"></div>
-<div class="field"><label>كلمة المرور (8 أحرف على الأقل)</label><input name="password" type="password" required minlength="8"></div>
+<form method="post" onsubmit="const b=this.querySelector('button[type=submit]');b.disabled=true;b.innerHTML='<span class="bodi-spinner"></span>جارٍ إنشاء الحساب...';"><div class="grid">
+<div class="field"><label>عدد حروف اسم المستخدم (اختياري)</label><input id="usernameLength" name="username_length" type="number" min="1" max="64" placeholder="أي طول من 1 إلى 64"></div>
+<div class="field"><label>اسم المستخدم (1 إلى 64 حرفًا)</label><input id="usernameInput" name="username" required minlength="1" maxlength="64" pattern="[a-zA-Z0-9_.-]+" autocomplete="off"></div>
+<div class="field"><label>عدد حروف كلمة المرور (اختياري)</label><input id="passwordLength" name="password_length" type="number" min="1" max="256" placeholder="أي طول من 1 إلى 256"></div>
+<div class="field"><label>كلمة المرور (حتى 256 حرفًا)</label><input id="passwordInput" name="password" type="password" required minlength="1" maxlength="256" autocomplete="new-password"></div>
 <div class="field"><label>اسم الباقة</label><input name="plan" value="Basic" required></div>
 <div class="field"><label>السعر بالجنيه المصري</label><input name="price" type="number" min="0" step="0.01" value="0" required></div>
 <div class="field"><label>مدة الاشتراك بالأيام</label><input name="days" type="number" min="1" max="3650" value="30" required></div>
@@ -27,4 +30,24 @@
 <form method="post" action="/admin/users/{{ u.username }}/action" onsubmit="return confirm('حذف المستخدم؟')"><input type="hidden" name="action" value="delete"><button class="btn danger" type="submit">حذف</button></form>
 </div></td></tr>{% else %}<tr><td colspan="6" class="muted">لا يوجد مستخدمون بعد.</td></tr>{% endfor %}
 </tbody></table></div></section>
-</main></body></html>
+</main>
+<script>
+function bindExactLength(lengthId, inputId) {
+  const lengthField = document.getElementById(lengthId);
+  const inputField = document.getElementById(inputId);
+  lengthField.addEventListener('input', () => {
+    const n = Number(lengthField.value);
+    if (lengthField.value && Number.isInteger(n) && n > 0) {
+      inputField.maxLength = n;
+      inputField.minLength = n;
+      inputField.placeholder = 'اكتب ' + n + ' حرفًا بالضبط';
+    } else {
+      inputField.maxLength = inputId === 'usernameInput' ? 64 : 256;
+      inputField.minLength = 1;
+      inputField.placeholder = '';
+    }
+  });
+}
+bindExactLength('usernameLength', 'usernameInput');
+bindExactLength('passwordLength', 'passwordInput');
+</script></body></html>

@@ -25,7 +25,7 @@ h1{text-align:center;margin:0;color:#fff;font:800 25px Manrope;letter-spacing:5p
 .trust{display:flex;align-items:center;justify-content:center;gap:8px;margin:22px 0 0;color:#786b7a;font:10px 'DM Mono';letter-spacing:1.3px}.trust i{width:6px;height:6px;border-radius:50%;background:#52d69b}
 .foot{text-align:center;color:#675968;font:9px 'DM Mono';letter-spacing:2px;margin:19px 0 0}.features{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-top:15px}.feature{padding:12px 6px;text-align:center;border:1px solid #ffffff12;border-radius:12px;background:#ffffff04;color:#a99eaa;font-size:9px;letter-spacing:.5px}.feature b{display:block;font:16px 'DM Mono';color:#f07881;margin-bottom:5px}
 @media(max-width:380px){.card{padding:30px 20px}.topline{font-size:9px}.features{gap:6px}}
-.stat-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0 0 22px}.stat{padding:16px 8px;text-align:center;border:1px solid #ffffff14;border-radius:14px;background:#ffffff05}.stat b{display:block;font:700 28px 'DM Mono';color:var(--red2);margin-bottom:4px}.stat span{font:10px 'DM Mono';letter-spacing:1.6px;color:#a79ba9}
+.stat-row{display:grid;grid-template-columns:1fr;gap:10px;margin:0 0 22px}.stat{padding:16px 8px;text-align:center;border:1px solid #ffffff14;border-radius:14px;background:#ffffff05}.stat b{display:block;font:700 28px 'DM Mono';color:var(--red2);margin-bottom:4px}.stat span{font:10px 'DM Mono';letter-spacing:1.6px;color:#a79ba9}
 .start{display:block;text-align:center;text-decoration:none;line-height:58px}
 
 /* red + yellow smooth theme */
@@ -78,7 +78,6 @@ html{scroll-behavior:smooth}
     <div class="subtitle">PERSONAL SERVER CONTROL</div>
     <div class="section-label">DASHBOARD</div>
     <div class="stat-row">
-      <div class="stat"><b>{{ total_users }}</b><span>USERS</span></div>
       <div class="stat"><b>{{ total_servers }}</b><span>PROJECTS</span></div>
     </div>
     <a class="auth start" href="/login">START&nbsp; →</a>

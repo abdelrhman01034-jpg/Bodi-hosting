@@ -22,6 +22,7 @@ h1{text-align:center;margin:0;color:#fff;font:800 25px Manrope;letter-spacing:5p
 .section-label{font:500 11px 'DM Mono';letter-spacing:2px;color:var(--red2);margin:0 0 13px}.error-box{padding:12px 14px;border-radius:11px;border:1px solid #f0445266;background:#f0445212;color:#ff8b93;font-size:12px;margin-bottom:15px}
 .field{margin-bottom:14px}.field label{display:block;margin:0 0 8px 3px;color:#b7aab9;font:10px 'DM Mono';letter-spacing:1.6px}.field input{width:100%;height:55px;border:1px solid #49303f;border-radius:13px;background:#09070d;color:#fff;padding:0 16px;font:14px Manrope;outline:none;transition:.2s}.field input:focus{border-color:var(--red);box-shadow:0 0 0 4px #f0445215}.field input::placeholder{color:#716373}
 .auth{width:100%;height:58px;margin-top:9px;border:1px solid #ff6973;border-radius:14px;background:linear-gradient(110deg,#e63849,#ff5964);color:white;font:800 12px 'DM Mono';letter-spacing:2.4px;cursor:pointer;box-shadow:0 10px 28px #f0445235;transition:.2s}.auth:hover{transform:translateY(-2px);box-shadow:0 15px 34px #f0445245}.auth:active{transform:scale(.99)}
+.developer-contact{display:flex;flex-direction:column;align-items:center;gap:7px;margin:17px 0 0;padding:13px 12px;border:1px solid #ef233c44;border-radius:12px;background:#ef233c0d;color:#e8dce3;text-align:center;text-decoration:none;font-size:11px;line-height:1.6;transition:background .2s,border-color .2s}.developer-contact span{color:#ff737d;font:600 11px 'DM Mono';direction:ltr}.developer-contact:hover{background:#ef233c18;border-color:#ef233c99}
 .trust{display:flex;align-items:center;justify-content:center;gap:8px;margin:22px 0 0;color:#786b7a;font:10px 'DM Mono';letter-spacing:1.3px}.trust i{width:6px;height:6px;border-radius:50%;background:#52d69b}
 .foot{text-align:center;color:#675968;font:9px 'DM Mono';letter-spacing:2px;margin:19px 0 0}.features{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-top:15px}.feature{padding:12px 6px;text-align:center;border:1px solid #ffffff12;border-radius:12px;background:#ffffff04;color:#a99eaa;font-size:9px;letter-spacing:.5px}.feature b{display:block;font:16px 'DM Mono';color:#f07881;margin-bottom:5px}
 @media(max-width:380px){.card{padding:30px 20px}.topline{font-size:9px}.features{gap:6px}}
@@ -86,10 +87,14 @@ html{scroll-behavior:smooth}
     <div class="section-label">01 / AUTHENTICATION</div>
     {% if error %}<div class="error-box">! {{ error }}</div>{% endif %}
     <form method="POST" autocomplete="on">
-      <div class="field"><label for="username">USERNAME</label><input id="username" type="text" name="username" value="{{ username or '' }}" placeholder="Choose your username" required autofocus autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20"></div>
+      <div class="field"><label for="username">USERNAME</label><input id="username" type="text" name="username" value="{{ username or '' }}" placeholder="Choose your username" required autofocus autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64"></div>
       <div class="field"><label for="password">ACCESS PASSWORD</label><input id="password" type="password" name="password" placeholder="Enter your password" required autocomplete="current-password"></div>
       <button class="auth" type="submit">UNLOCK CONTROL PANEL&nbsp; →</button>
     </form>
+    <a class="developer-contact" href="https://t.me/Body_beh1" target="_blank" rel="noopener noreferrer">
+      لا تمتلك مفتاح الدخول؟ تواصل مع المطور عبر تيليجرام
+      <span>@Body_beh1 ↗</span>
+    </a>
     <div class="trust" id="security"><i></i> ENCRYPTED SESSION · PRIVATE ACCESS</div>
     <div class="foot">AUTHORIZED USERS ONLY</div>
   </section>
